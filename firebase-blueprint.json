@@ -1,0 +1,485 @@
+{
+  "entities": {
+    "EventConfig": {
+      "title": "EventConfig",
+      "description": "Public event configuration, countdown target, venue details, and day-of schedule.",
+      "type": "object",
+      "properties": {
+        "eventType": {
+          "type": "string",
+          "enum": ["wedding", "milestone", "meetup"],
+          "description": "Category of celebration or gathering."
+        },
+        "shortTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Single-line brand wordmark for the top bar."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Main hero headline for the event."
+        },
+        "subtitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Invitation deck text."
+        },
+        "dateIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40,
+          "description": "ISO 8601 date and time string for the event countdown."
+        },
+        "rsvpDeadline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable RSVP cutoff date."
+        },
+        "venueName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Primary venue name."
+        },
+        "venueAddress": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Street address of the venue."
+        },
+        "venueNotes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Parking, transit, and arrival instructions."
+        },
+        "dressCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Recommended guest attire."
+        },
+        "capacity": {
+          "type": "integer",
+          "description": "Target maximum guest capacity."
+        },
+        "schedule": {
+          "type": "array",
+          "description": "Bounded list of up to 12 chronological day-of schedule items."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "eventType",
+        "shortTitle",
+        "title",
+        "subtitle",
+        "dateIso",
+        "rsvpDeadline",
+        "venueName",
+        "venueAddress",
+        "venueNotes",
+        "dressCode",
+        "capacity",
+        "schedule",
+        "updatedAt"
+      ]
+    },
+    "Rsvp": {
+      "title": "Rsvp",
+      "description": "Guest RSVP submission including party size and dietary preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated user ID of the submitting guest."
+        },
+        "guestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Primary guest full name."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+          "description": "Contact email address for the guest."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["attending", "declined"],
+          "description": "Attendance response."
+        },
+        "partySize": {
+          "type": "integer",
+          "description": "Total number of guests in party (0 when declined, 1-8 when attending)."
+        },
+        "additionalGuests": {
+          "type": "array",
+          "description": "Names of accompanying party members (up to 7)."
+        },
+        "dietaryTags": {
+          "type": "array",
+          "description": "Selected dietary preference and allergy tags."
+        },
+        "dietaryNotes": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Additional kitchen or allergy instructions."
+        },
+        "songOrNote": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Optional note or song request for the host."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest modification."
+        }
+      },
+      "required": [
+        "uid",
+        "guestName",
+        "email",
+        "status",
+        "partySize",
+        "additionalGuests",
+        "dietaryTags",
+        "dietaryNotes",
+        "songOrNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Host administrator marker document.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Verified host email."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["email", "createdAt"]
+    },
+    "BotStudioBackup": {
+      "title": "BotStudioBackup",
+      "description": "Structured Telegram APK Studio cloud state synchronized by verified host Google sign-in.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Verified host UID who created the backup."
+        },
+        "totalApksBuilt": {
+          "type": "integer",
+          "description": "Cumulative APK build counter."
+        },
+        "studioPolicy": {
+          "type": "object",
+          "description": "Studio feature flags, daily quota policy, and fixed brand ad banner configuration."
+        },
+        "extraAdmins": {
+          "type": "array",
+          "description": "Bounded list of extra Telegram bot admins."
+        },
+        "users": {
+          "type": "array",
+          "description": "Bounded list of tracked Telegram bot users."
+        },
+        "builds": {
+          "type": "array",
+          "description": "Bounded list of recorded APK builds."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last cloud sync."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "totalApksBuilt",
+        "studioPolicy",
+        "extraAdmins",
+        "users",
+        "builds",
+        "updatedAt"
+      ]
+    },
+    "ManagedApp": {
+      "title": "ManagedApp",
+      "description": "Play-Console-managed Android app with OTA version tracking and live download counters.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Verified host UID who owns this app release channel."
+        },
+        "appName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the Android application."
+        },
+        "packageName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140,
+          "description": "Android applicationId / package name."
+        },
+        "currentVersionCode": {
+          "type": "integer",
+          "description": "Monotonically increasing OTA build number."
+        },
+        "currentVersionName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Human-readable semver version string."
+        },
+        "updateMode": {
+          "type": "string",
+          "enum": ["prompt", "force", "auto"],
+          "description": "How deployed APKs apply published OTA updates."
+        },
+        "totalDownloads": {
+          "type": "integer",
+          "description": "Total cumulative APK downloads recorded."
+        },
+        "totalDevices": {
+          "type": "integer",
+          "description": "Total unique device check-ins recorded."
+        },
+        "releaseNotes": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Latest changelog shown inside the Play-style update dialog."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "appName",
+        "packageName",
+        "currentVersionCode",
+        "currentVersionName",
+        "updateMode",
+        "totalDownloads",
+        "totalDevices",
+        "releaseNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppRelease": {
+      "title": "AppRelease",
+      "description": "Published OTA release version and editable source snapshot for a managed app.",
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "versionCode": {
+          "type": "integer"
+        },
+        "versionName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "releaseNotes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "sourceFilename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "codeSizeBytes": {
+          "type": "integer"
+        },
+        "sourceCode": {
+          "type": "string",
+          "maxLength": 350000
+        },
+        "updateMode": {
+          "type": "string",
+          "enum": ["prompt", "force", "auto"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "appId",
+        "ownerUid",
+        "versionCode",
+        "versionName",
+        "releaseNotes",
+        "sourceFilename",
+        "codeSizeBytes",
+        "sourceCode",
+        "updateMode",
+        "createdAt"
+      ]
+    },
+    "AppDeviceRecord": {
+      "title": "AppDeviceRecord",
+      "description": "Active device installation & regional analytics record synced from OTA telemetry.",
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceModel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "osVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "versionCode": {
+          "type": "integer"
+        },
+        "versionName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "screen": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "appId",
+        "ownerUid",
+        "deviceId",
+        "deviceModel",
+        "osVersion",
+        "country",
+        "timezone",
+        "versionCode",
+        "versionName",
+        "screen",
+        "lastSeenAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/EventConfig" },
+      "description": "Public event metadata, countdown date, venue info, and schedule timeline."
+    },
+    "/rsvps/{rsvpId}": {
+      "schema": { "$ref": "#/entities/Rsvp" },
+      "description": "Guest RSVP records keyed by authenticated guest UID."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized host accounts."
+    },
+    "/botBackups/{backupId}": {
+      "schema": { "$ref": "#/entities/BotStudioBackup" },
+      "description": "Host-only structured Telegram APK Studio cloud state backups."
+    },
+    "/managedApps/{appId}": {
+      "schema": { "$ref": "#/entities/ManagedApp" },
+      "description": "Host-managed Android application channels with live OTA versioning and download counts."
+    },
+    "/managedApps/{appId}/releases/{releaseId}": {
+      "schema": { "$ref": "#/entities/AppRelease" },
+      "description": "Versioned OTA release snapshots and editable HTML/app bundles."
+    },
+    "/managedApps/{appId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/AppDeviceRecord" },
+      "description": "Synced per-device regional, hardware, and installed-version telemetry."
+    }
+  }
+}

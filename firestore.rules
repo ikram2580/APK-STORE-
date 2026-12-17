@@ -1,0 +1,298 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'ikramxtm@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidEventConfig(data) {
+      return data.keys().hasAll([
+        'eventType', 'shortTitle', 'title', 'subtitle', 'dateIso',
+        'rsvpDeadline', 'venueName', 'venueAddress', 'venueNotes',
+        'dressCode', 'capacity', 'schedule', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'eventType', 'shortTitle', 'title', 'subtitle', 'dateIso',
+        'rsvpDeadline', 'venueName', 'venueAddress', 'venueNotes',
+        'dressCode', 'capacity', 'schedule', 'updatedAt'
+      ]) &&
+      data.eventType in ['wedding', 'milestone', 'meetup'] &&
+      data.shortTitle is string && data.shortTitle.size() >= 1 && data.shortTitle.size() <= 60 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.subtitle is string && data.subtitle.size() >= 1 && data.subtitle.size() <= 240 &&
+      data.dateIso is string && data.dateIso.size() >= 10 && data.dateIso.size() <= 40 &&
+      data.rsvpDeadline is string && data.rsvpDeadline.size() >= 1 && data.rsvpDeadline.size() <= 60 &&
+      data.venueName is string && data.venueName.size() >= 1 && data.venueName.size() <= 120 &&
+      data.venueAddress is string && data.venueAddress.size() >= 1 && data.venueAddress.size() <= 200 &&
+      data.venueNotes is string && data.venueNotes.size() <= 500 &&
+      data.dressCode is string && data.dressCode.size() >= 1 && data.dressCode.size() <= 120 &&
+      data.capacity is int && data.capacity >= 1 && data.capacity <= 5000 &&
+      data.schedule is list && data.schedule.size() >= 1 && data.schedule.size() <= 12 &&
+      data.schedule[0] is map &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidRsvp(data) {
+      return data.keys().hasAll([
+        'uid', 'guestName', 'email', 'status', 'partySize',
+        'additionalGuests', 'dietaryTags', 'dietaryNotes',
+        'songOrNote', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'guestName', 'email', 'status', 'partySize',
+        'additionalGuests', 'dietaryTags', 'dietaryNotes',
+        'songOrNote', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 100 &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+      data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
+      data.status in ['attending', 'declined'] &&
+      data.partySize is int &&
+      (
+        (data.status == 'declined' && data.partySize == 0 && data.additionalGuests.size() == 0) ||
+        (data.status == 'attending' && data.partySize >= 1 && data.partySize <= 8)
+      ) &&
+      data.additionalGuests is list && data.additionalGuests.size() <= 7 &&
+      (data.additionalGuests.size() == 0 || data.additionalGuests[0] is string) &&
+      data.dietaryTags is list && data.dietaryTags.size() <= 10 &&
+      data.dietaryTags.hasOnly([
+        'Vegetarian', 'Vegan', 'Gluten-Free', 'Dairy-Free',
+        'Nut Allergy', 'Shellfish Allergy', 'Halal', 'Kosher'
+      ]) &&
+      data.dietaryNotes is string && data.dietaryNotes.size() <= 400 &&
+      data.songOrNote is string && data.songOrNote.size() <= 400 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(eventId) && isValidEventConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /rsvps/{rsvpId} {
+      allow get: if isValidId(rsvpId) && (isAdmin() || (isSignedIn() && request.auth.uid == rsvpId));
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(rsvpId) &&
+        request.auth.uid == rsvpId &&
+        isValidRsvp(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(rsvpId) &&
+        isValidRsvp(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            request.auth.uid == rsvpId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'guestName', 'email', 'status', 'partySize',
+              'additionalGuests', 'dietaryTags', 'dietaryNotes',
+              'songOrNote', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(rsvpId);
+    }
+
+    function isValidBotBackup(data) {
+      return data.keys().hasAll([
+        'ownerUid', 'totalApksBuilt', 'studioPolicy',
+        'extraAdmins', 'users', 'builds', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerUid', 'totalApksBuilt', 'studioPolicy',
+        'extraAdmins', 'users', 'builds', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.totalApksBuilt is int && data.totalApksBuilt >= 0 &&
+      data.studioPolicy is map &&
+      data.extraAdmins is list && data.extraAdmins.size() <= 50 &&
+      (data.extraAdmins.size() == 0 || data.extraAdmins[0] is map) &&
+      data.users is list && data.users.size() <= 500 &&
+      (data.users.size() == 0 || data.users[0] is map) &&
+      data.builds is list && data.builds.size() <= 120 &&
+      (data.builds.size() == 0 || data.builds[0] is map) &&
+      data.updatedAt is timestamp;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    match /botBackups/{backupId} {
+      allow get: if isAdmin() && isValidId(backupId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(backupId) &&
+        isValidBotBackup(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(backupId) &&
+        isValidBotBackup(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    function isValidManagedApp(data) {
+      return data.keys().hasAll([
+        'ownerUid', 'appName', 'packageName', 'currentVersionCode',
+        'currentVersionName', 'updateMode', 'totalDownloads',
+        'totalDevices', 'releaseNotes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerUid', 'appName', 'packageName', 'currentVersionCode',
+        'currentVersionName', 'updateMode', 'totalDownloads',
+        'totalDevices', 'releaseNotes', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 80 &&
+      data.packageName is string && data.packageName.size() >= 3 && data.packageName.size() <= 140 &&
+      data.currentVersionCode is int && data.currentVersionCode >= 1 && data.currentVersionCode <= 100000 &&
+      data.currentVersionName is string && data.currentVersionName.size() >= 1 && data.currentVersionName.size() <= 32 &&
+      data.updateMode in ['prompt', 'force', 'auto'] &&
+      data.totalDownloads is int && data.totalDownloads >= 0 &&
+      data.totalDevices is int && data.totalDevices >= 0 &&
+      data.releaseNotes is string && data.releaseNotes.size() <= 600 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAppRelease(data, pathAppId) {
+      return data.keys().hasAll([
+        'appId', 'ownerUid', 'versionCode', 'versionName',
+        'releaseNotes', 'sourceFilename', 'codeSizeBytes',
+        'sourceCode', 'updateMode', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'appId', 'ownerUid', 'versionCode', 'versionName',
+        'releaseNotes', 'sourceFilename', 'codeSizeBytes',
+        'sourceCode', 'updateMode', 'createdAt'
+      ]) &&
+      isValidId(data.appId) && data.appId == pathAppId &&
+      isValidId(data.ownerUid) &&
+      data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 100000 &&
+      data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 32 &&
+      data.releaseNotes is string && data.releaseNotes.size() <= 600 &&
+      data.sourceFilename is string && data.sourceFilename.size() >= 1 && data.sourceFilename.size() <= 120 &&
+      data.codeSizeBytes is int && data.codeSizeBytes >= 0 &&
+      data.sourceCode is string && data.sourceCode.size() <= 350000 &&
+      data.updateMode in ['prompt', 'force', 'auto'] &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidAppDevice(data, pathAppId, pathDeviceId) {
+      return data.keys().hasAll([
+        'appId', 'ownerUid', 'deviceId', 'deviceModel', 'osVersion',
+        'country', 'timezone', 'versionCode', 'versionName', 'screen', 'lastSeenAt'
+      ]) &&
+      data.keys().hasOnly([
+        'appId', 'ownerUid', 'deviceId', 'deviceModel', 'osVersion',
+        'country', 'timezone', 'versionCode', 'versionName', 'screen', 'lastSeenAt'
+      ]) &&
+      isValidId(data.appId) && data.appId == pathAppId &&
+      isValidId(data.ownerUid) &&
+      isValidId(data.deviceId) && data.deviceId == pathDeviceId &&
+      data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 100 &&
+      data.osVersion is string && data.osVersion.size() >= 1 && data.osVersion.size() <= 60 &&
+      data.country is string && data.country.size() >= 1 && data.country.size() <= 80 &&
+      data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 80 &&
+      data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 100000 &&
+      data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 32 &&
+      data.screen is string && data.screen.size() <= 32 &&
+      data.lastSeenAt is timestamp;
+    }
+
+    function ownsParentApp(appId) {
+      return exists(/databases/$(database)/documents/managedApps/$(appId)) &&
+        get(/databases/$(database)/documents/managedApps/$(appId)).data.ownerUid == request.auth.uid;
+    }
+
+    match /managedApps/{appId} {
+      allow get: if isAdmin() && isValidId(appId) && existing().ownerUid == request.auth.uid;
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() &&
+        isValidId(appId) &&
+        isValidManagedApp(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(appId) &&
+        isValidManagedApp(incoming()) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'appName', 'currentVersionCode', 'currentVersionName',
+          'updateMode', 'totalDownloads', 'totalDevices',
+          'releaseNotes', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(appId) && existing().ownerUid == request.auth.uid;
+
+      match /releases/{releaseId} {
+        allow get: if isAdmin() && isValidId(appId) && isValidId(releaseId) && ownsParentApp(appId);
+        allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isAdmin() &&
+          isValidId(appId) &&
+          isValidId(releaseId) &&
+          isValidAppRelease(incoming(), appId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          ownsParentApp(appId);
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(appId) && isValidId(releaseId) && ownsParentApp(appId);
+      }
+
+      match /devices/{deviceId} {
+        allow get: if isAdmin() && isValidId(appId) && isValidId(deviceId) && ownsParentApp(appId);
+        allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+        allow create, update: if isAdmin() &&
+          isValidId(appId) &&
+          isValidId(deviceId) &&
+          isValidAppDevice(incoming(), appId, deviceId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().lastSeenAt == request.time &&
+          ownsParentApp(appId);
+        allow delete: if isAdmin() && isValidId(appId) && isValidId(deviceId) && ownsParentApp(appId);
+      }
+    }
+  }
+}

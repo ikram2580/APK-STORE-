@@ -1,0 +1,156 @@
+import 'dotenv/config';
+import compression from 'compression';
+import express from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import {
+  exportStructuredCloudSnapshot,
+  restoreFromStructuredSnapshot,
+} from './server/botStore.ts';
+import { verifyHostBearerToken } from './server/googleAuthSync.ts';
+import { trustedStudioCorsMiddleware } from './server/trustedCors.ts';
+import {
+  ensureTelegramBotActive,
+  getBotStatus,
+  handleTelegramUpdate,
+  startTelegramBot,
+  TelegramUpdate,
+} from './server/telegramBot.ts';
+import { createManagedAppsRouter, createPublicOtaRouter } from './server/otaRoutes.ts';
+import { createWebStudioRouter } from './server/webStudioRoutes.ts';
+import {
+  createRateLimitMiddleware,
+  getServerHardeningMetrics,
+  securityHeadersMiddleware,
+} from './server/serverHardening.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PORT = 3000;
+
+async function createServer() {
+  const app = express();
+  app.use(compression({ threshold: 1024 }));
+  app.use(securityHeadersMiddleware);
+
+  const otaLimiter = createRateLimitMiddleware({
+    name: 'public_ota',
+    windowMs: 60_000,
+    maxRequests: 180,
+  });
+  const studioLimiter = createRateLimitMiddleware({
+    name: 'studio_api',
+    windowMs: 60_000,
+    maxRequests: 140,
+  });
+  const telegramLimiter = createRateLimitMiddleware({
+    name: 'telegram_api',
+    windowMs: 60_000,
+    maxRequests: 120,
+  });
+
+  app.use('/api/ota', otaLimiter, createPublicOtaRouter());
+  app.use('/api/studio/apps', studioLimiter, createManagedAppsRouter());
+  app.use('/api/studio', studioLimiter, createWebStudioRouter());
+  app.use(express.json({ limit: '512mb' }));
+
+  app.use('/api/health', trustedStudioCorsMiddleware);
+  app.use('/api/telegram', telegramLimiter, trustedStudioCorsMiddleware);
+  app.use('/api/studio/cloud-snapshot', trustedStudioCorsMiddleware);
+  app.use('/api/studio/cloud-restore', trustedStudioCorsMiddleware);
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, hardening: getServerHardeningMetrics() });
+  });
+
+  app.get('/api/telegram/status', async (_req, res) => {
+    const status = await ensureTelegramBotActive();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(status);
+  });
+
+  app.all('/api/telegram/activate', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const status = await ensureTelegramBotActive();
+    res.json({ ok: true, ...status });
+  });
+
+  app.get('/api/studio/cloud-snapshot', async (req, res) => {
+    const decoded = await verifyHostBearerToken(req.header('authorization'));
+    if (!decoded) {
+      res.status(401).json({ error: 'Unauthorized host token' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      snapshot: exportStructuredCloudSnapshot(),
+      botStatus: getBotStatus(),
+    });
+  });
+
+  app.post('/api/studio/cloud-restore', async (req, res) => {
+    const decoded = await verifyHostBearerToken(req.header('authorization'));
+    if (!decoded) {
+      res.status(401).json({ error: 'Unauthorized host token' });
+      return;
+    }
+    const payload = req.body as { snapshot?: Record<string, unknown> } | undefined;
+    if (!payload?.snapshot || typeof payload.snapshot !== 'object') {
+      res.status(400).json({ error: 'Invalid cloud snapshot payload' });
+      return;
+    }
+    const result = restoreFromStructuredSnapshot(payload.snapshot);
+    if (!result.ok) {
+      res.status(400).json({ error: result.message });
+      return;
+    }
+    res.json({ ok: true, message: result.message });
+  });
+
+  app.post('/api/telegram/webhook', async (req, res) => {
+    const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+    if (expectedSecret) {
+      const provided = req.header('X-Telegram-Bot-Api-Secret-Token');
+      if (provided !== expectedSecret) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+    }
+
+    const update = req.body as TelegramUpdate | undefined;
+    if (!update || typeof update.update_id !== 'number') {
+      res.status(400).json({ error: 'Invalid Telegram update payload' });
+      return;
+    }
+
+    try {
+      await handleTelegramUpdate(update);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[TelegramWebhook] Error processing update:', err);
+      res.status(500).json({ error: 'Failed to process update' });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running on http://0.0.0.0:${PORT}`);
+    void startTelegramBot();
+  });
+}
+
+void createServer();

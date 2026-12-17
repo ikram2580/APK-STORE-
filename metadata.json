@@ -1,0 +1,6 @@
+{
+  "name": "Vexo",
+  "description": "Convert HTML, ZIP bundles, and live websites into Android APKs with interactive phone previews, AI logo design, and live OTA updates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
