@@ -1,5 +1,6 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { resolveGitHubRepoPreview } from './githubPreview.ts';
 import {
   analyzeTextCapabilities,
   AppCapabilitiesConfig,
@@ -17,6 +18,8 @@ export interface WebsiteBundleResult {
   siteDescription: string;
   themeColor: string;
   mode: 'embed' | 'redirect';
+  renderInlineHtml?: boolean;
+  githubWarning?: string;
   probeSucceeded: boolean;
   capabilities: AppCapabilitiesConfig;
 }
@@ -469,6 +472,35 @@ export async function buildWebsiteApkBundle(
 
   // Validate DNS early so private/internal hosts are always rejected clearly
   await assertSafePublicUrl(normalizedUrl);
+
+  const ghResolved = await resolveGitHubRepoPreview(normalizedUrl);
+  if (ghResolved) {
+    const ghCaps = analyzeTextCapabilities(
+      `${ghResolved.html}\n${ghResolved.title}\n${ghResolved.description}`,
+      true
+    );
+    const safeGhBase = `${ghResolved.owner}_${ghResolved.repo}`
+      .replace(/[^a-z0-9.-]+/gi, '_')
+      .slice(0, 48);
+    return {
+      filename: `${safeGhBase}_index.html`,
+      bytes: Buffer.from(ghResolved.html, 'utf8'),
+      normalizedUrl,
+      finalUrl: ghResolved.rawBaseUrl + pathBaseFromEntry(ghResolved.entryPath),
+      hostname: `${ghResolved.owner}.github.io`,
+      siteTitle: ghResolved.title || appName || ghResolved.repo,
+      siteDescription: ghResolved.description,
+      themeColor: /^#[0-9a-f]{3,8}$/i.test(ghResolved.themeColor)
+        ? ghResolved.themeColor
+        : '#0EA5E9',
+      mode: 'embed',
+      renderInlineHtml: true,
+      githubWarning: ghResolved.unbuiltSpaWarning,
+      probeSucceeded: true,
+      capabilities: ghCaps,
+    };
+  }
+
   const probe = await fetchWebsiteMetadata(normalizedUrl);
   const parsed = new URL(probe.finalUrl || normalizedUrl);
   const hostname = parsed.hostname.replace(/^www\./i, '');
@@ -674,7 +706,13 @@ ${offlineMarkup}
     siteDescription,
     themeColor,
     mode,
+    renderInlineHtml: false,
     probeSucceeded: probe.probeSucceeded,
     capabilities: detectedCaps,
   };
+}
+
+function pathBaseFromEntry(entryPath: string): string {
+  const parts = (entryPath || '').split('/');
+  return parts[parts.length - 1] || 'index.html';
 }

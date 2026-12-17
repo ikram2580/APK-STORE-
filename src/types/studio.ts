@@ -83,12 +83,25 @@ export interface LoadedProjectSource {
   sourceSizeBytes?: number;
   websiteUrl?: string;
   websiteMode?: 'embed' | 'redirect';
+  renderInlineHtml?: boolean;
+  githubWarning?: string;
   previewHtml: string;
   previewEntries?: PreviewAppEntry[];
   activeEntryIndex?: number;
   fileCount: number;
   entryFiles: string[];
   summary: SiteAnalysisSummary;
+}
+
+export interface PublishedPreviewMeta {
+  previewId: string;
+  slug: string;
+  appName: string;
+  title: string;
+  sourceFilename: string;
+  sizeBytes: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface BuildHistoryRow {

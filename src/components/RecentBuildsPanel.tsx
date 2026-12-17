@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   Download,
+  Hammer,
   LogIn,
   Package,
   Pencil,
@@ -231,8 +232,9 @@ export function RecentBuildsPanel({
             <button
               type="button"
               onClick={onSwitchToBuilder}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] cursor-pointer"
             >
+              <Hammer className="w-3.5 h-3.5" />
               Open APK Builder
             </button>
           </div>

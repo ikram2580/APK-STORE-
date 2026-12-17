@@ -1,7 +1,11 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
+  Bell,
+  Camera,
   Check,
+  CheckCheck,
   Code2,
   Copy,
   Download,
@@ -12,21 +16,37 @@ import {
   Image as ImageIcon,
   KeyRound,
   LayoutGrid,
+  Link2,
   LogIn,
+  LogOut,
+  MapPin,
+  Megaphone,
+  Mic,
+  Monitor,
+  PictureInPicture2,
+  Power,
+  Radio,
+  RefreshCw,
   RotateCcw,
   Send,
   Server,
   Share2,
   ShieldCheck,
+  ShieldOff,
   Smartphone,
   Sparkles,
+  Trash2,
   Upload,
+  Wand2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import vexoBrandLogo from './assets/images/vexo_brand_logo_1796826151853.jpg';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LivePublishPanel } from './components/LivePublishPanel';
 import { PhonePreviewSimulator } from './components/PhonePreviewSimulator';
+import { WorkspaceHeader } from './components/WorkspaceHeader';
 import { auth, HOST_EMAIL, testConnection } from './lib/firebase';
 import {
   downloadVerifiedApk,
@@ -94,7 +114,7 @@ import {
 } from './types/studio';
 
 type StudioTab = 'builder' | 'editor' | 'virtual' | 'console' | 'tools';
-type ToolsSubTab = 'builds' | 'inspector' | 'telegram';
+type ToolsSubTab = 'builds' | 'inspector' | 'publish' | 'telegram';
 type BuilderSection = 'source' | 'identity' | 'permissions' | 'ad' | 'build' | 'all';
 type SourceInputMode = 'file' | 'website';
 
@@ -419,6 +439,13 @@ export function App() {
 
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [publishingPreview, setPublishingPreview] = useState(false);
+  const [publishedPreviewResult, setPublishedPreviewResult] = useState<{
+    url: string;
+    appName: string;
+    previewId: string;
+  } | null>(null);
+  const [copiedPreviewUrl, setCopiedPreviewUrl] = useState(false);
 
   const sourceFileInputRef = useRef<HTMLInputElement>(null);
   const appIconInputRef = useRef<HTMLInputElement>(null);
@@ -828,6 +855,11 @@ export function App() {
         base64: data.bundleBase64,
         websiteUrl: data.url,
         websiteMode: data.mode === 'redirect' ? 'redirect' : 'embed',
+        renderInlineHtml: Boolean(data.renderInlineHtml),
+        githubWarning:
+          typeof data.githubWarning === 'string' && data.githubWarning
+            ? data.githubWarning
+            : undefined,
         previewHtml: data.previewHtml,
         fileCount: 1,
         entryFiles: [data.bundleFilename || 'website-app.html'],
@@ -843,7 +875,11 @@ export function App() {
       }
       setHomeRenderBase64(null);
       setInsideRenderBase64(null);
-      setStatusNotice(`Connected ${data.hostname} (${data.mode === 'redirect' ? 'External Launch' : 'Live WebView'}).`);
+      setStatusNotice(
+        data.renderInlineHtml
+          ? `Fetched live GitHub preview from ${data.hostname}.`
+          : `Connected ${data.hostname} (${data.mode === 'redirect' ? 'External Launch' : 'Live WebView'}).`
+      );
     } catch (err) {
       if (isStandaloneMobile) {
         try {
@@ -1598,6 +1634,93 @@ export function App() {
     [appName, project?.filename]
   );
 
+  const handlePublishLivePreview = useCallback(async () => {
+    const html = project?.previewHtml?.trim();
+    if (!html) {
+      setActiveTab('builder');
+      setBuilderSection('source');
+      setErrorBanner('Load an HTML/ZIP file, GitHub/Website URL, or Sample App before publishing a live preview.');
+      return;
+    }
+    setErrorBanner(null);
+    setStatusNotice(null);
+    setPublishingPreview(true);
+    try {
+      const resp = await fetch('/api/studio/publish-preview', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appName: appName.trim() || 'Vexo Live Preview',
+          sourceFilename: project?.filename || 'index.html',
+          html,
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        error?: string;
+        previewPath?: string;
+        preview?: { previewId: string; appName: string };
+      };
+      if (!resp.ok || !data.previewPath || !data.preview) {
+        throw new Error(data.error || 'Unable to publish live preview.');
+      }
+      const absUrl = new URL(data.previewPath, window.location.origin).toString();
+      setPublishedPreviewResult({
+        url: absUrl,
+        appName: data.preview.appName,
+        previewId: data.preview.previewId,
+      });
+      setStatusNotice(`Live web preview published at ${data.previewPath}`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to publish live preview.');
+    } finally {
+      setPublishingPreview(false);
+    }
+  }, [appName, project]);
+
+  const handleDownloadGitHubZip = useCallback(async () => {
+    const html = project?.previewHtml?.trim();
+    if (!html) {
+      setActiveTab('builder');
+      setBuilderSection('source');
+      setErrorBanner('Load an HTML/ZIP file, GitHub/Website URL, or Sample App before exporting GitHub Pages ZIP.');
+      return;
+    }
+    setErrorBanner(null);
+    setStatusNotice(null);
+    try {
+      const resp = await fetch('/api/studio/github-pages-zip', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appName: appName.trim() || 'Vexo App',
+          html,
+          iconBase64: iconBase64 || undefined,
+        }),
+      });
+      if (!resp.ok) {
+        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'Could not package GitHub Pages ZIP.');
+      }
+      const blob = await resp.blob();
+      const fname =
+        resp.headers.get('X-Filename') ||
+        `${(appName || 'vexo-app').toLowerCase().replace(/[^a-z0-9-]+/g, '-')}-github-pages.zip`;
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+      setStatusNotice(`Downloaded ${fname} (.nojekyll + index.html + 404.html ready for GitHub Pages).`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to export GitHub Pages ZIP.');
+    }
+  }, [appName, iconBase64, project]);
+
   return (
     <ErrorBoundary>
       <div className="min-h-screen bg-[#0B111E] text-slate-100 flex flex-col">
@@ -1634,23 +1757,24 @@ export function App() {
             <nav className="hidden lg:flex items-center gap-1.5">
               {(
                 [
-                  ['builder', 'APK Builder'],
-                  ['editor', 'Code Editor'],
-                  ['virtual', 'Preview'],
-                  ['console', 'App Console'],
-                  ['tools', 'Tools'],
+                  ['builder', 'APK Builder', Hammer],
+                  ['editor', 'Code & Publish', Code2],
+                  ['virtual', 'Virtual Phone', Smartphone],
+                  ['console', 'Play Console', Server],
+                  ['tools', 'Tools', Wrench],
                 ] as const
-              ).map(([tabId, label]) => (
+              ).map(([tabId, label, NavIcon]) => (
                 <button
                   key={tabId}
                   type="button"
                   onClick={() => setActiveTab(tabId)}
-                  className={`px-3 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === tabId
                       ? 'bg-sky-500/15 text-sky-200 border border-sky-500/40'
                       : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 border border-transparent'
                   }`}
                 >
+                  <NavIcon className={`w-3.5 h-3.5 ${activeTab === tabId ? 'text-sky-300' : 'text-slate-400'}`} />
                   {label}
                 </button>
               ))}
@@ -1667,9 +1791,9 @@ export function App() {
                 title="Open Telegram Bot & Studio APK"
                 className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#111827] text-slate-200 hover:border-sky-500/60 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    botRuntime?.active ? 'bg-emerald-400' : 'bg-amber-400'
+                <Radio
+                  className={`w-3.5 h-3.5 ${
+                    botRuntime?.active ? 'text-emerald-400' : 'text-amber-400'
                   }`}
                 />
                 <Send className="w-3.5 h-3.5 text-sky-400" />
@@ -1863,6 +1987,196 @@ export function App() {
             </div>
           )}
 
+          {publishedPreviewResult && (
+            <div className="mb-5 bg-emerald-950/40 border border-emerald-500/50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-semibold text-emerald-200 truncate">
+                  Live Web Preview Published · {publishedPreviewResult.appName}
+                </div>
+                <div className="text-[11px] font-mono text-emerald-300/85 truncate">
+                  {publishedPreviewResult.url}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(publishedPreviewResult.url).then(() => {
+                      setCopiedPreviewUrl(true);
+                      setTimeout(() => setCopiedPreviewUrl(false), 1600);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-emerald-500/50 text-emerald-200 hover:bg-emerald-500/15 cursor-pointer"
+                >
+                  {copiedPreviewUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedPreviewUrl ? 'Copied Link' : 'Copy Link'}
+                </button>
+                <a
+                  href={publishedPreviewResult.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-400 text-[#04101E] hover:bg-emerald-300"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open Preview
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPublishedPreviewResult(null)}
+                  className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'builder' && (
+            <WorkspaceHeader
+              icon={Hammer}
+              title="APK Builder Studio"
+              metaText={project ? `${project.fileCount} files · ${project.filename}` : 'No source loaded'}
+              subtitle="Load HTML/ZIP files or any Website / GitHub Repo URL, customize app icon, permissions, floating brand widget, and compile verified Android APKs."
+              actions={
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('editor')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#0B111E] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Code2 className="w-3.5 h-3.5 text-sky-400" />
+                    Code &amp; Publish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('virtual')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#0B111E] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
+                    Virtual Phone
+                  </button>
+                </>
+              }
+            />
+          )}
+
+          {activeTab === 'editor' && (
+            <WorkspaceHeader
+              icon={Code2}
+              title="Code Editor & Live Web Publisher"
+              metaText={project?.filename || 'index.html'}
+              subtitle="Edit HTML/CSS/JS with syntax coloring, export GitHub Pages ZIP (.nojekyll + relative assets), publish permanent /p/ web previews, or push live OTA updates."
+              actions={
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('builder')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#0B111E] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Hammer className="w-3.5 h-3.5 text-sky-400" />
+                    APK Builder
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('virtual')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#0B111E] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
+                    Virtual Phone
+                  </button>
+                </>
+              }
+            />
+          )}
+
+          {activeTab === 'virtual' && (
+            <WorkspaceHeader
+              icon={Smartphone}
+              title="Virtual Android Phone Simulator"
+              metaText={appName || 'Android Preview'}
+              subtitle="Interactive phone hardware shell with working system apps, 3-state runtime permission prompts, draggable brand ad sheet, and Play OTA update testing."
+              actions={
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('builder')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#0B111E] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Hammer className="w-3.5 h-3.5 text-sky-400" />
+                    APK Builder
+                  </button>
+                  <button
+                    type="button"
+                    disabled={publishingPreview}
+                    onClick={() => void handlePublishLivePreview()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    {publishingPreview ? 'Publishing…' : 'Publish Preview Link'}
+                  </button>
+                </>
+              }
+            />
+          )}
+
+          {activeTab === 'console' && (
+            <WorkspaceHeader
+              icon={Server}
+              title="Play Console & Live OTA Manager"
+              metaText={isHost ? activeHostEmail || HOST_EMAIL : 'Host Sign-In'}
+              subtitle="Monitor per-app device counts, GPS Districts & Areas, legacy hardware models, feature self-verification, Play-Store Fix Updates, and remote push campaigns."
+              actions={
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('builder')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#0B111E] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Hammer className="w-3.5 h-3.5 text-sky-400" />
+                    APK Builder
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('tools')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#0B111E] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Wrench className="w-3.5 h-3.5 text-emerald-400" />
+                    Tools &amp; GitHub
+                  </button>
+                </>
+              }
+            />
+          )}
+
+          {activeTab === 'tools' && (
+            <WorkspaceHeader
+              icon={Wrench}
+              title="Studio Tools, Builds & GitHub Publishing"
+              metaText={botRuntime?.active ? `@${botRuntime.botUsername || telegramBotUsername} Active` : `@${telegramBotUsername}`}
+              subtitle="Reopen past compiled APKs, inspect package manifests, publish live web previews or GitHub Pages packages, and manage Studio Mobile APK."
+              actions={
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('builder')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#0B111E] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Hammer className="w-3.5 h-3.5 text-sky-400" />
+                    APK Builder
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('console')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#0B111E] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Server className="w-3.5 h-3.5 text-emerald-400" />
+                    Play Console
+                  </button>
+                </>
+              }
+            />
+          )}
+
           {activeTab === 'builder' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               {/* Left Column: Clean Separated Builder Sections */}
@@ -1871,24 +2185,25 @@ export function App() {
                 <div className="studio-surface border border-slate-800/90 rounded-xl p-1 grid grid-cols-3 sm:grid-cols-6 gap-1">
                   {(
                     [
-                      ['source', 'Source'],
-                      ['identity', 'Icon'],
-                      ['permissions', 'Access'],
-                      ['ad', 'Ad'],
-                      ['build', 'Build'],
-                      ['all', 'All'],
-                    ] as Array<[BuilderSection, string]>
-                  ).map(([sec, lbl]) => (
+                      ['source', 'Source', FolderArchive],
+                      ['identity', 'Icon', ImageIcon],
+                      ['permissions', 'Access', ShieldCheck],
+                      ['ad', 'Ad', Megaphone],
+                      ['build', 'Build', Hammer],
+                      ['all', 'All', LayoutGrid],
+                    ] as const
+                  ).map(([sec, lbl, SecIcon]) => (
                     <button
                       key={sec}
                       type="button"
                       onClick={() => setBuilderSection(sec)}
-                      className={`py-2 px-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap truncate cursor-pointer ${
+                      className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap truncate cursor-pointer ${
                         builderSection === sec
                           ? 'bg-[#0EA5E9] text-[#04101E] font-semibold'
                           : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'
                       }`}
                     >
+                      <SecIcon className="w-3.5 h-3.5 shrink-0" />
                       {lbl}
                     </button>
                   ))}
@@ -1906,8 +2221,9 @@ export function App() {
                         type="button"
                         onClick={() => void handleLoadSampleApp()}
                         disabled={analyzingSource}
-                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                       >
+                        <Sparkles className="w-3.5 h-3.5 text-sky-400" />
                         Try Sample App
                       </button>
                       <div className="flex items-center p-1 bg-[#0B111E] border border-slate-800 rounded-lg">
@@ -1971,8 +2287,9 @@ export function App() {
                         type="button"
                         onClick={() => sourceFileInputRef.current?.click()}
                         disabled={analyzingSource}
-                        className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-800 text-slate-100 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-slate-800 text-slate-100 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
                       >
+                        <Upload className="w-3.5 h-3.5 text-sky-400" />
                         {analyzingSource
                           ? uploadProgress !== null && uploadProgress < 100
                             ? `Uploading ${uploadProgress}%…`
@@ -1981,21 +2298,44 @@ export function App() {
                       </button>
                     </div>
                   ) : (
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="url"
-                        value={websiteUrlInput}
-                        onChange={(e) => setWebsiteUrlInput(e.target.value)}
-                        placeholder="https://example.com"
-                        className="flex-1 px-3.5 py-2.5 text-sm bg-[#0B111E] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
-                      />
+                    <div className="space-y-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="url"
+                          value={websiteUrlInput}
+                          onChange={(e) => setWebsiteUrlInput(e.target.value)}
+                          placeholder="https://example.com or https://github.com/owner/repo"
+                          className="flex-1 px-3.5 py-2.5 text-sm bg-[#0B111E] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleProbeWebsite()}
+                          disabled={analyzingSource}
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Globe className="w-3.5 h-3.5" />
+                          {analyzingSource ? 'Scanning URL…' : 'Load Website'}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Paste any live website URL or GitHub repo link (github.com/owner/repo or Pages URL) to resolve and preview cleanly.
+                      </p>
+                    </div>
+                  )}
+
+                  {project?.githubWarning && (
+                    <div className="bg-amber-950/35 border border-amber-500/45 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-200">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <span>{project.githubWarning}</span>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => void handleProbeWebsite()}
-                        disabled={analyzingSource}
-                        className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        onClick={() => void handleDownloadGitHubZip()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 text-[#04101E] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        {analyzingSource ? 'Scanning URL…' : 'Load Website'}
+                        <FolderArchive className="w-3.5 h-3.5" />
+                        Export Fixed GitHub ZIP
                       </button>
                     </div>
                   )}
@@ -2016,6 +2356,15 @@ export function App() {
                       <div className="flex items-center gap-3 shrink-0">
                         <button
                           type="button"
+                          onClick={() => void handlePublishLivePreview()}
+                          disabled={publishingPreview}
+                          className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 whitespace-nowrap cursor-pointer"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          {publishingPreview ? 'Publishing…' : 'Publish Preview'}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setActiveTab('editor')}
                           className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 whitespace-nowrap cursor-pointer"
                         >
@@ -2025,8 +2374,9 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => setProject(null)}
-                          className="text-slate-400 hover:text-slate-200 whitespace-nowrap cursor-pointer"
+                          className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 whitespace-nowrap cursor-pointer"
                         >
+                          <Trash2 className="w-3.5 h-3.5" />
                           Clear
                         </button>
                       </div>
@@ -2035,9 +2385,9 @@ export function App() {
 
                   <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex items-center gap-2 text-xs text-slate-300">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          botRuntime?.active ? 'bg-emerald-400' : 'bg-amber-400'
+                      <Radio
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          botRuntime?.active ? 'text-emerald-400' : 'text-amber-400'
                         }`}
                       />
                       <span className="truncate">
@@ -2169,8 +2519,9 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => setIconBase64('')}
-                        className="px-3 py-2 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
                       >
+                        <RotateCcw className="w-3.5 h-3.5" />
                         Reset Icon
                       </button>
                     )}
@@ -2207,23 +2558,26 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => setCapabilities(detectedCapabilities)}
-                          className="px-2.5 py-1 rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
                         >
+                          <Wand2 className="w-3 h-3 text-sky-400" />
                           Auto-Detect
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => setAllCapabilities(true)}
-                        className="px-2.5 py-1 rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
                       >
+                        <CheckCheck className="w-3 h-3 text-emerald-400" />
                         Enable All
                       </button>
                       <button
                         type="button"
                         onClick={() => setCapabilities(DEFAULT_CAPABILITIES)}
-                        className="px-2.5 py-1 rounded-md text-slate-400 hover:text-slate-200 cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-slate-400 hover:text-slate-200 cursor-pointer"
                       >
+                        <RotateCcw className="w-3 h-3" />
                         Reset
                       </button>
                     </div>
@@ -2232,6 +2586,22 @@ export function App() {
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                     {capabilityItems.map((item) => {
                       const active = capabilities[item.key];
+                      const CapIcon =
+                        item.key === 'mic'
+                          ? Mic
+                          : item.key === 'camera'
+                            ? Camera
+                            : item.key === 'files'
+                              ? FolderArchive
+                              : item.key === 'screen'
+                                ? Monitor
+                                : item.key === 'floating'
+                                  ? PictureInPicture2
+                                  : item.key === 'background'
+                                    ? Radio
+                                    : item.key === 'location'
+                                      ? MapPin
+                                      : Bell;
                       return (
                         <button
                           key={item.key}
@@ -2243,8 +2613,8 @@ export function App() {
                               : 'border-slate-800 bg-[#0B111E] text-slate-400 hover:border-slate-700 hover:text-slate-200'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <span className="font-mono text-[11px] text-sky-400">{item.icon}</span>
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <CapIcon className={`w-4 h-4 ${active ? 'text-sky-400' : 'text-slate-500'}`} />
                             <span
                               className={`w-4 h-4 rounded flex items-center justify-center ${
                                 active ? 'bg-[#0EA5E9] text-[#04101E]' : 'bg-slate-800 text-transparent'
@@ -2283,12 +2653,13 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setAdSettings((prev) => ({ ...prev, enabled: !prev.enabled }))}
-                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
                         adSettings.enabled
                           ? 'bg-sky-500/15 border-sky-500/70 text-sky-300'
                           : 'bg-[#0B111E] border-slate-700 text-slate-400'
                       }`}
                     >
+                      {adSettings.enabled ? <Megaphone className="w-3.5 h-3.5" /> : <ShieldOff className="w-3.5 h-3.5" />}
                       {adSettings.enabled ? 'Widget ON' : 'Widget OFF'}
                     </button>
                   </div>
@@ -2480,8 +2851,9 @@ export function App() {
                           <button
                             type="button"
                             onClick={() => setAdSettings((prev) => ({ ...prev, logoDataUrl: '' }))}
-                            className="px-2.5 py-1.5 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
                           >
+                            <RotateCcw className="w-3.5 h-3.5" />
                             Use Monogram Instead
                           </button>
                         )}
@@ -2513,12 +2885,13 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setOtaEnabled((v) => !v)}
-                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
                         otaEnabled
                           ? 'bg-sky-500/15 border-sky-500/70 text-sky-300'
                           : 'bg-[#0B111E] border-slate-700 text-slate-400'
                       }`}
                     >
+                      {otaEnabled ? <Radio className="w-3.5 h-3.5 text-emerald-400" /> : <Power className="w-3.5 h-3.5" />}
                       {otaEnabled ? 'OTA ON' : 'OTA OFF'}
                     </button>
                   </div>
@@ -2543,8 +2916,9 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => setActiveTab('editor')}
-                          className="w-full px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
                         >
+                          <Code2 className="w-3.5 h-3.5 text-sky-400" />
                           Open Code Editor
                         </button>
                       </div>
@@ -2587,16 +2961,35 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setActiveTab('virtual')}
-                      className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
                     >
-                      Open Virtual Phone
+                      <Smartphone className="w-3.5 h-3.5 text-sky-400" />
+                      Virtual Phone
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handlePublishLivePreview()}
+                      disabled={publishingPreview}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-emerald-500/50 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20 transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5 text-emerald-400" />
+                      {publishingPreview ? 'Publishing…' : 'Publish Preview'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadGitHubZip()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <FolderArchive className="w-3.5 h-3.5 text-sky-400" />
+                      GitHub ZIP
                     </button>
                     {builtApkResult?.otaAppId && (
                       <button
                         type="button"
                         onClick={() => setActiveTab('console')}
-                        className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
                       >
+                        <Server className="w-3.5 h-3.5 text-sky-400" />
                         Manage in Console
                       </button>
                     )}
@@ -2639,6 +3032,7 @@ export function App() {
                   onSelectPreviewEntry={handleSelectPreviewEntry}
                   onOpenVirtualPhone={() => handleOpenVirtualPhone(false)}
                   onOpenFullscreen={() => handleOpenVirtualPhone(true)}
+                  onPublishPreview={() => void handlePublishLivePreview()}
                 />
               </div>
             </div>
@@ -2682,6 +3076,9 @@ export function App() {
                 onLoadSampleApp={() => void handleLoadSampleApp()}
                 onUploadProjectFiles={(files) => void handleUploadProjectFiles(files)}
                 onSelectPreviewEntry={handleSelectPreviewEntry}
+                onPublishLivePreview={() => void handlePublishLivePreview()}
+                onDownloadGitHubZip={() => void handleDownloadGitHubZip()}
+                publishingPreview={publishingPreview}
               />
             )}
 
@@ -2699,7 +3096,7 @@ export function App() {
             {activeTab === 'tools' && (
               <div className="space-y-6">
                 {/* Dedicated Sub-Page Switcher inside Tools */}
-                <div className="studio-surface border border-slate-800/90 rounded-2xl p-1.5 grid grid-cols-3 gap-1.5 max-w-xl">
+                <div className="studio-surface border border-slate-800/90 rounded-2xl p-1.5 grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-w-2xl">
                   <button
                     type="button"
                     onClick={() => setToolsSubTab('builds')}
@@ -2711,6 +3108,18 @@ export function App() {
                   >
                     <FolderArchive className="w-4 h-4 shrink-0" />
                     <span className="truncate">Builds</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setToolsSubTab('publish')}
+                    className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-2 sm:px-3 text-xs sm:text-sm font-medium rounded-xl transition-colors cursor-pointer ${
+                      toolsSubTab === 'publish'
+                        ? 'bg-[#0EA5E9] text-[#04101E] font-semibold'
+                        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <Globe className="w-4 h-4 shrink-0" />
+                    <span className="truncate">Live &amp; GitHub</span>
                   </button>
                   <button
                     type="button"
@@ -2748,11 +3157,20 @@ export function App() {
                   />
                 )}
 
+                {toolsSubTab === 'publish' && (
+                  <LivePublishPanel
+                    appName={appName}
+                    sourceFilename={project?.filename || 'index.html'}
+                    htmlContent={project?.previewHtml || ''}
+                    iconBase64={iconBase64 || undefined}
+                  />
+                )}
+
                 {toolsSubTab === 'inspector' && <ApkInspectorPanel />}
 
                 {toolsSubTab === 'telegram' && (
                   <div className="max-w-3xl space-y-5">
-                    <div className="bg-[#111827] border border-slate-800 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="studio-surface border border-slate-800/90 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div className="space-y-1">
                         <h2 className="font-display text-lg font-semibold text-slate-100">
                           Telegram APK Bot
@@ -2791,8 +3209,9 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => void activateTelegramBot(false)}
-                          className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
                         >
+                          <Radio className="w-3.5 h-3.5 text-emerald-400" />
                           Activate Bot
                         </button>
                         <a
@@ -2807,7 +3226,7 @@ export function App() {
                       </div>
                     </div>
 
-                    <div className="bg-[#111827] border border-sky-500/35 rounded-xl p-6 space-y-4">
+                    <div className="studio-surface border border-sky-500/35 rounded-xl p-6 space-y-4">
                       <div className="space-y-1">
                         <h3 className="font-display text-base font-semibold text-slate-100 flex items-center gap-2">
                           <Smartphone className="w-4 h-4 text-sky-400" />
@@ -2837,6 +3256,7 @@ export function App() {
                               }}
                               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] whitespace-nowrap shrink-0 cursor-pointer"
                             >
+                              <Link2 className="w-3.5 h-3.5" />
                               Save URL &amp; Sync Bot
                             </button>
                             <button
@@ -2860,6 +3280,7 @@ export function App() {
                               }}
                               className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-lg border border-sky-500/60 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                             >
+                              <RefreshCw className={`w-3.5 h-3.5 ${checkingStudioOta ? 'animate-spin' : ''}`} />
                               {checkingStudioOta ? 'Checking OTA…' : 'Pull Live Update'}
                             </button>
                           </div>
@@ -2918,8 +3339,9 @@ export function App() {
                                       )
                                     );
                                 }}
-                                className="px-2.5 py-1.5 text-xs text-slate-400 hover:text-red-300 cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-slate-400 hover:text-red-300 cursor-pointer"
                               >
+                                <ShieldOff className="w-3.5 h-3.5" />
                                 Revoke APK Sessions
                               </button>
                             </div>
@@ -2989,8 +3411,9 @@ export function App() {
                           void clearHostSession();
                           setShowHostAuthModal(false);
                         }}
-                        className="w-full py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                        className="w-full inline-flex items-center justify-center gap-1.5 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
                       >
+                        <LogOut className="w-3.5 h-3.5" />
                         Sign Out from This Device
                       </button>
                     </div>
@@ -3044,8 +3467,9 @@ export function App() {
                                 })
                                 .finally(() => setPairingBusy(false));
                             }}
-                            className="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-500 text-[#04101E] hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-500 text-[#04101E] hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
                           >
+                            <Link2 className="w-3.5 h-3.5" />
                             {pairingBusy ? 'Verifying…' : 'Connect'}
                           </button>
                         </div>
@@ -3113,8 +3537,9 @@ export function App() {
                               )
                               .finally(() => setPairingBusy(false));
                           }}
-                          className="w-full py-2.5 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] disabled:opacity-50 cursor-pointer"
+                          className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] disabled:opacity-50 cursor-pointer"
                         >
+                          <KeyRound className="w-3.5 h-3.5" />
                           {pairingBusy
                             ? 'Generating Code…'
                             : browserPairingCode

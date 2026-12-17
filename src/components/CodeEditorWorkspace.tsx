@@ -6,10 +6,14 @@ import {
   Copy,
   Download,
   Eye,
+  Globe,
+  Hammer,
   Redo2,
   Replace,
   Save,
   Search,
+  Share2,
+  Sparkles,
   Undo2,
   Upload,
   X,
@@ -22,6 +26,7 @@ import {
   subscribeHostSession,
 } from '../lib/hostAuth';
 import { syncManagedAppToFirestore } from '../lib/otaFirestoreSync';
+import { LivePublishPanel } from './LivePublishPanel';
 import {
   LoadedProjectSource,
   ManagedAppDetail,
@@ -125,6 +130,7 @@ export function CodeEditorWorkspace({
   const [copied, setCopied] = useState(false);
 
   const [showPublishBar, setShowPublishBar] = useState(false);
+  const [showLivePublish, setShowLivePublish] = useState(false);
   const [managedApps, setManagedApps] = useState<ManagedAppSummary[]>([]);
   const [loadingApps, setLoadingApps] = useState(false);
   const [bumpKind, setBumpKind] = useState<'patch' | 'minor' | 'major'>('patch');
@@ -134,6 +140,8 @@ export function CodeEditorWorkspace({
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const livePublishSectionRef = useRef<HTMLDivElement>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -279,6 +287,25 @@ export function CodeEditorWorkspace({
     setStatusMsg('Saved code.');
   };
 
+  const handleDownloadHtml = () => {
+    if (!codeDraft.trim()) {
+      setErrorMsg('Editor is empty.');
+      return;
+    }
+    const cleanFile = (project?.filename || 'index.html').replace(/\.zip$/i, '.html');
+    const finalName = /\.html?$/i.test(cleanFile) ? cleanFile : `${cleanFile}.html`;
+    const blob = new Blob([codeDraft], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = finalName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatusMsg(`Downloaded ${finalName}`);
+  };
+
   const handleOpenSeparatePreview = () => {
     if (codeDraft.trim()) {
       onApplyCodeToStudio(
@@ -288,6 +315,25 @@ export function CodeEditorWorkspace({
       );
     }
     onOpenPreview();
+  };
+
+  const handleToggleLivePublish = () => {
+    if (codeDraft.trim()) {
+      onApplyCodeToStudio(
+        codeDraft,
+        project?.filename || 'index.html',
+        appTitleDraft.trim() || appName
+      );
+    }
+    setShowLivePublish((prev) => {
+      const next = !prev;
+      if (next) {
+        setTimeout(() => {
+          livePublishSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 60);
+      }
+      return next;
+    });
   };
 
   const handleSaveAndPushUpdate = async () => {
@@ -521,8 +567,9 @@ export function CodeEditorWorkspace({
           <button
             type="button"
             onClick={onLoadSampleApp}
-            className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700/80 bg-[#0D1526] text-slate-200 hover:border-slate-500 transition-all cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700/80 bg-[#0D1526] text-slate-200 hover:border-slate-500 transition-all cursor-pointer"
           >
+            <Sparkles className="w-3.5 h-3.5 text-sky-400" />
             Sample
           </button>
         </div>
@@ -538,11 +585,31 @@ export function CodeEditorWorkspace({
           </button>
           <button
             type="button"
+            onClick={handleDownloadHtml}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700/80 bg-[#0D1526] text-slate-200 hover:border-slate-500 transition-all cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-sky-400" />
+            HTML
+          </button>
+          <button
+            type="button"
             onClick={handleOpenSeparatePreview}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-sky-400/70 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 transition-all cursor-pointer"
           >
             <Eye className="w-3.5 h-3.5" />
             Preview
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleLivePublish}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
+              showLivePublish
+                ? 'border-emerald-400 bg-emerald-500/18 text-emerald-200'
+                : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            Publish / GitHub
           </button>
           <button
             type="button"
@@ -643,7 +710,7 @@ export function CodeEditorWorkspace({
                 disabled={buildingApk}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Hammer className="w-3.5 h-3.5 text-sky-400" />
                 {buildingApk ? 'Building…' : 'Build APK'}
               </button>
               <button
@@ -784,8 +851,9 @@ export function CodeEditorWorkspace({
             <button
               type="button"
               onClick={handleReplaceAll}
-              className="px-3 py-1.5 text-xs font-medium rounded-md bg-sky-500/20 border border-sky-500/40 text-sky-200 hover:bg-sky-500/30 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-sky-500/20 border border-sky-500/40 text-sky-200 hover:bg-sky-500/30 cursor-pointer"
             >
+              <Replace className="w-3.5 h-3.5" />
               Replace All
             </button>
           </div>
@@ -867,6 +935,34 @@ export function CodeEditorWorkspace({
             />
           </div>
         </div>
+      </div>
+
+      {/* Live Preview & GitHub Pages Publisher */}
+      <div ref={livePublishSectionRef} className="space-y-3">
+        {!showLivePublish ? (
+          <div className="studio-surface border border-slate-800/90 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-slate-300">
+              <Globe className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>
+                Ready to publish this code as a live web preview link or export a GitHub Pages ZIP?
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleLivePublish}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-emerald-500/50 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20 cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              Open Live &amp; GitHub Publisher
+            </button>
+          </div>
+        ) : (
+          <LivePublishPanel
+            appName={appTitleDraft.trim() || appName}
+            sourceFilename={project?.filename || 'index.html'}
+            htmlContent={codeDraft}
+          />
+        )}
       </div>
     </div>
   );

@@ -23,6 +23,7 @@ import {
   getServerHardeningMetrics,
   securityHeadersMiddleware,
 } from './server/serverHardening.ts';
+import { getPublishedPreviewById } from './server/githubPreview.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -130,6 +131,22 @@ async function createServer() {
       console.error('[TelegramWebhook] Error processing update:', err);
       res.status(500).json({ error: 'Failed to process update' });
     }
+  });
+
+  app.get('/p/:previewId', (req, res) => {
+    const found = getPublishedPreviewById(String(req.params.previewId || ''));
+    if (!found) {
+      res
+        .status(404)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(
+          '<!doctype html><html><body style="font-family:system-ui;background:#0B111E;color:#F1F5F9;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="text-align:center;padding:24px"><h2 style="margin:0 0 8px">Preview Not Found</h2><p style="color:#94A3B8;font-size:14px">This live preview link may have been removed. Republish from Vexo Studio.</p></div></body></html>'
+        );
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(found.html);
   });
 
   if (process.env.NODE_ENV !== 'production') {

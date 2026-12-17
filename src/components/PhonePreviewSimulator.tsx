@@ -1,5 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Home, Maximize2, RefreshCw, RotateCcw, Smartphone, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Camera,
+  Check,
+  Clock,
+  Compass,
+  FolderOpen,
+  Globe,
+  Home,
+  Image as ImageIcon,
+  Maximize2,
+  MessageCircle,
+  MessageSquare,
+  Phone,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  Share2,
+  Smartphone,
+  X,
+} from 'lucide-react';
 import {
   AdPresetSpec,
   AppCapabilitiesConfig,
@@ -21,17 +41,35 @@ interface PhonePreviewSimulatorProps {
   onSelectPreviewEntry?: (index: number) => void;
   onOpenVirtualPhone?: () => void;
   onOpenFullscreen?: () => void;
+  onPublishPreview?: () => void;
 }
 
 type PhoneTab = 'interactive' | 'homescreen';
 
+const HOME_SYSTEM_APPS = [
+  { id: 'files', label: 'Files', Icon: FolderOpen, tint: 'text-amber-300 bg-amber-500/10 border-amber-500/30' },
+  { id: 'browser', label: 'Browser', Icon: Compass, tint: 'text-sky-300 bg-sky-500/10 border-sky-500/30' },
+  { id: 'gallery', label: 'Gallery', Icon: ImageIcon, tint: 'text-violet-300 bg-violet-500/10 border-violet-500/30' },
+  { id: 'camera', label: 'Camera', Icon: Camera, tint: 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30' },
+  { id: 'clock', label: 'Clock', Icon: Clock, tint: 'text-cyan-300 bg-cyan-500/10 border-cyan-500/30' },
+  { id: 'messages', label: 'Messages', Icon: MessageSquare, tint: 'text-indigo-300 bg-indigo-500/10 border-indigo-500/30' },
+  { id: 'settings', label: 'Settings', Icon: Settings, tint: 'text-slate-200 bg-slate-700/40 border-slate-600/60' },
+] as const;
+
+const HOME_DOCK_APPS = [
+  { id: 'phone', label: 'Phone', Icon: Phone, tint: 'text-emerald-300' },
+  { id: 'messages', label: 'Chat', Icon: MessageCircle, tint: 'text-sky-300' },
+  { id: 'browser', label: 'Chrome', Icon: Globe, tint: 'text-amber-300' },
+  { id: 'camera', label: 'Camera', Icon: Camera, tint: 'text-rose-300' },
+] as const;
+
 function resolveMonogram(logoText: string, label: string): string {
   const custom = (logoText || '').replace(/[<>&"'\\\s]+/g, '').trim();
   if (custom) return Array.from(custom).slice(0, 3).join('').toUpperCase();
-  const clean = (label || 'DV').trim();
+  const clean = (label || 'VX').trim();
   const words = clean.split(/\s+/).filter(Boolean);
   if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
-  return Array.from(words[0] || 'DV').slice(0, 2).join('').toUpperCase();
+  return Array.from(words[0] || 'VX').slice(0, 2).join('').toUpperCase();
 }
 
 export function PhonePreviewSimulator({
@@ -44,9 +82,12 @@ export function PhonePreviewSimulator({
   onSelectPreviewEntry,
   onOpenVirtualPhone,
   onOpenFullscreen,
+  onPublishPreview,
 }: PhonePreviewSimulatorProps) {
   const [phoneTab, setPhoneTab] = useState<PhoneTab>('interactive');
   const [adDismissed, setAdDismissed] = useState(false);
+  const [adInfoToast, setAdInfoToast] = useState<string | null>(null);
+  const [systemToast, setSystemToast] = useState<string | null>(null);
   const [frameKey, setFrameKey] = useState(0);
   const viewportRef = useRef<HTMLDivElement>(null);
   const badgeRef = useRef<HTMLDivElement>(null);
@@ -89,7 +130,10 @@ export function PhonePreviewSimulator({
   );
 
   const isWebsiteEmbed =
-    project?.kind === 'website' && project.websiteMode !== 'redirect' && Boolean(project.websiteUrl);
+    project?.kind === 'website' &&
+    project.websiteMode !== 'redirect' &&
+    !project.renderInlineHtml &&
+    Boolean(project.websiteUrl);
 
   const previewEntries = project?.previewEntries || [];
   const activeEntryIdx = project?.activeEntryIndex ?? 0;
@@ -137,6 +181,7 @@ export function PhonePreviewSimulator({
   };
 
   const endDrag = () => {
+    const wasTap = dragStateRef.current.active && !dragStateRef.current.moved;
     dragStateRef.current.active = false;
     if (dragRafRef.current !== null) {
       cancelAnimationFrame(dragRafRef.current);
@@ -145,6 +190,10 @@ export function PhonePreviewSimulator({
     if (pendingDragPosRef.current) {
       setDragPos(pendingDragPosRef.current);
       pendingDragPosRef.current = null;
+    }
+    if (wasTap) {
+      setAdInfoToast(`${adSettings.label || 'Brand Ad'} -> ${adSettings.url || 'https://vexo-hab.lovable.app/'}`);
+      setTimeout(() => setAdInfoToast(null), 2600);
     }
   };
 
@@ -159,36 +208,58 @@ export function PhonePreviewSimulator({
 
   const hasCustomMark = Boolean(adSettings.logoDataUrl || adSettings.logoText.trim());
 
+  const handleSystemTileTap = (label: string) => {
+    if (onOpenVirtualPhone) {
+      onOpenVirtualPhone();
+      return;
+    }
+    setSystemToast(`Opening ${label} in Virtual Phone…`);
+    setTimeout(() => setSystemToast(null), 1800);
+  };
+
   return (
-    <div className="studio-surface border border-slate-800/90 rounded-xl p-4 sm:p-5 space-y-4">
+    <div className="studio-surface border border-slate-800/90 rounded-2xl p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center p-0.5 bg-[#0B111E] border border-slate-800 rounded-lg">
           <button
             type="button"
             onClick={() => setPhoneTab('interactive')}
-            className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
-              phoneTab === 'interactive' ? 'bg-[#0EA5E9] text-[#04101E]' : 'text-slate-400'
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+              phoneTab === 'interactive' ? 'bg-[#0EA5E9] text-[#04101E]' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
+            <Smartphone className="w-3.5 h-3.5" />
             App
           </button>
           <button
             type="button"
             onClick={() => setPhoneTab('homescreen')}
-            className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
-              phoneTab === 'homescreen' ? 'bg-[#0EA5E9] text-[#04101E]' : 'text-slate-400'
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+              phoneTab === 'homescreen' ? 'bg-[#0EA5E9] text-[#04101E]' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
+            <Home className="w-3.5 h-3.5" />
             Home
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onPublishPreview && project && (
+            <button
+              type="button"
+              onClick={onPublishPreview}
+              title="Publish shareable web preview link"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20 whitespace-nowrap cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              Publish
+            </button>
+          )}
           {onOpenVirtualPhone && (
             <button
               type="button"
               onClick={onOpenVirtualPhone}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 whitespace-nowrap cursor-pointer"
             >
               <Smartphone className="w-3.5 h-3.5 text-sky-400" />
               Phone
@@ -198,7 +269,7 @@ export function PhonePreviewSimulator({
             <button
               type="button"
               onClick={onOpenFullscreen}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] whitespace-nowrap cursor-pointer"
             >
               <Maximize2 className="w-3.5 h-3.5" />
               Fullscreen
@@ -212,7 +283,7 @@ export function PhonePreviewSimulator({
         <div className="bg-[#0B111E] border border-slate-800 rounded-xl p-3 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-slate-200">
-              {previewEntries.length} Apps Detected · Tap to open big screen
+              {previewEntries.length} Apps Detected · Tap to switch preview
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -232,7 +303,6 @@ export function PhonePreviewSimulator({
                       : 'border-slate-800 bg-[#111827] hover:border-slate-600'
                   }`}
                 >
-                  {/* Mini Phone Chassis */}
                   <div className="w-[108px] rounded-[18px] bg-[#1E293B] p-[2px] shadow-lg">
                     <div className="rounded-[16px] bg-[#050811] p-1">
                       <div className="h-3 bg-[#0B111E] rounded-t-[11px] flex items-center justify-center">
@@ -308,9 +378,19 @@ export function PhonePreviewSimulator({
                       />
                     )
                   ) : (
-                    <div className="h-full flex flex-col items-center justify-center px-6 text-center space-y-2 bg-[#0D1526]">
-                      <Smartphone className="w-8 h-8 text-sky-400" />
-                      <p className="text-xs font-medium text-slate-300">Upload Code to Preview</p>
+                    <div className="h-full flex flex-col items-center justify-center px-6 text-center space-y-2.5 bg-[#0D1526]">
+                      <div className="w-12 h-12 rounded-2xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center">
+                        <Smartphone className="w-6 h-6 text-sky-400" />
+                      </div>
+                      <p className="text-xs font-medium text-slate-300">
+                        Upload ZIP / HTML, Sample App, or GitHub / Website URL to preview
+                      </p>
+                    </div>
+                  )}
+
+                  {adInfoToast && (
+                    <div className="absolute top-3 inset-x-3 z-40 bg-[#0B111E]/95 border border-sky-500/40 rounded-lg px-3 py-2 text-[11px] text-sky-200 truncate shadow-lg">
+                      {adInfoToast}
                     </div>
                   )}
 
@@ -414,7 +494,7 @@ export function PhonePreviewSimulator({
                               )}
                             </span>
                             <span className="text-[11px] font-bold truncate max-w-[140px]">
-                              {adSettings.label || 'VEXO STUDIO'}
+                              {adSettings.label || 'Vexo'}
                             </span>
                           </div>
                           <button
@@ -440,7 +520,12 @@ export function PhonePreviewSimulator({
               )}
 
               {phoneTab === 'homescreen' && (
-                <div className="h-full flex flex-col justify-between p-5 bg-gradient-to-b from-[#0F1B33] via-[#0B1325] to-[#080E1B]">
+                <div className="relative h-full flex flex-col justify-between p-5 bg-gradient-to-b from-[#0F1B33] via-[#0B1325] to-[#080E1B]">
+                  {systemToast && (
+                    <div className="absolute top-3 inset-x-4 rounded-lg bg-[#0B111E]/95 border border-sky-500/40 px-3 py-1.5 text-[11px] text-center text-sky-200 z-20">
+                      {systemToast}
+                    </div>
+                  )}
                   <div className="text-center pt-4">
                     <div className="text-3xl font-display font-semibold tabular-nums text-slate-100">
                       12:30
@@ -472,28 +557,36 @@ export function PhonePreviewSimulator({
                       </span>
                     </button>
 
-                    {['Files', 'Browser', 'Gallery', 'Camera', 'Clock', 'Messages', 'Settings'].map(
-                      (lbl) => (
-                        <div key={lbl} className="flex flex-col items-center gap-1.5 opacity-60">
-                          <div className="w-12 h-12 rounded-2xl border border-slate-700/60 bg-slate-800/80 flex items-center justify-center text-xs font-semibold text-slate-300">
-                            {lbl.slice(0, 2)}
-                          </div>
-                          <span className="text-[10.5px] text-slate-400 truncate max-w-[62px]">
-                            {lbl}
-                          </span>
+                    {HOME_SYSTEM_APPS.map(({ id, label, Icon, tint }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => handleSystemTileTap(label)}
+                        className="flex flex-col items-center gap-1.5 group cursor-pointer"
+                      >
+                        <div
+                          className={`w-12 h-12 rounded-2xl border flex items-center justify-center group-hover:scale-105 transition-transform ${tint}`}
+                        >
+                          <Icon className="w-5 h-5" />
                         </div>
-                      )
-                    )}
+                        <span className="text-[10.5px] text-slate-300 truncate max-w-[62px]">
+                          {label}
+                        </span>
+                      </button>
+                    ))}
                   </div>
 
-                  <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-2.5 flex items-center justify-around">
-                    {['Phone', 'Chat', 'Chrome', 'Camera'].map((dock) => (
-                      <div
-                        key={dock}
-                        className="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700/60 flex items-center justify-center text-[10px] font-medium text-slate-300"
+                  <div className="rounded-2xl bg-slate-900/85 border border-slate-800 p-2.5 flex items-center justify-around">
+                    {HOME_DOCK_APPS.map(({ id, label, Icon, tint }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        title={label}
+                        onClick={() => handleSystemTileTap(label)}
+                        className={`w-10 h-10 rounded-xl bg-slate-800/90 border border-slate-700/70 flex items-center justify-center hover:bg-slate-700 transition-colors cursor-pointer ${tint}`}
                       >
-                        {dock.slice(0, 2)}
-                      </div>
+                        <Icon className="w-4 h-4" />
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -503,6 +596,7 @@ export function PhonePreviewSimulator({
             <div className="flex items-center justify-around px-6 py-2 bg-[#0B111E] rounded-b-[26px] border-t border-slate-800/70 text-slate-400">
               <button
                 type="button"
+                aria-label="Back to home"
                 onClick={() => setPhoneTab('homescreen')}
                 className="p-1.5 hover:text-slate-100 cursor-pointer"
               >
@@ -510,6 +604,7 @@ export function PhonePreviewSimulator({
               </button>
               <button
                 type="button"
+                aria-label="Home screen"
                 onClick={() => setPhoneTab('homescreen')}
                 className="p-1.5 hover:text-slate-100 cursor-pointer"
               >
@@ -517,6 +612,7 @@ export function PhonePreviewSimulator({
               </button>
               <button
                 type="button"
+                aria-label="Reload app"
                 onClick={() => {
                   setPhoneTab('interactive');
                   setFrameKey((k) => k + 1);

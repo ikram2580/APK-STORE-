@@ -3,27 +3,38 @@ import { User } from 'firebase/auth';
 import {
   AlertTriangle,
   ArrowUpCircle,
+  BarChart3,
   Bell,
+  Camera,
   Check,
   Code,
   Copy,
   Cpu,
   Download,
+  ExternalLink,
   Eye,
+  FolderArchive,
   Globe,
   HardDriveUpload,
+  History,
+  Layers,
   LogIn,
   LogOut,
   MapPin,
+  Mic,
+  Monitor,
   Package,
   Pencil,
+  PictureInPicture2,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   RotateCcw,
   Save,
   Send,
   Server,
+  Share2,
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
@@ -31,6 +42,7 @@ import {
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import { HOST_EMAIL } from '../lib/firebase';
 import {
@@ -337,6 +349,8 @@ export function AppConsolePanel({
     isZip: boolean;
     codeText: string;
   } | null>(null);
+  const [consolePublishedUrl, setConsolePublishedUrl] = useState<string | null>(null);
+  const [publishingConsolePreview, setPublishingConsolePreview] = useState(false);
 
   const bundleReplaceInputRef = useRef<HTMLInputElement>(null);
 
@@ -946,6 +960,83 @@ export function AppConsolePanel({
     setTimeout(() => setCopiedKey(null), 1600);
   };
 
+  const handlePublishConsoleLivePreview = async () => {
+    const html = (previewHtml || codeDraft).trim();
+    if (!detail || !html) {
+      setErrorMsg('Open an app with HTML code before publishing a live preview.');
+      return;
+    }
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setPublishingConsolePreview(true);
+    try {
+      const resp = await fetch('/api/studio/publish-preview', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appName: detail.app.appName,
+          sourceFilename: detail.app.sourceFilename || 'index.html',
+          html,
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        error?: string;
+        previewPath?: string;
+      };
+      if (!resp.ok || !data.previewPath) {
+        throw new Error(data.error || 'Unable to publish live preview.');
+      }
+      const absUrl = new URL(data.previewPath, window.location.origin).toString();
+      setConsolePublishedUrl(absUrl);
+      setStatusMsg(`Published live preview for ${detail.app.appName} at ${data.previewPath}`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to publish live preview.');
+    } finally {
+      setPublishingConsolePreview(false);
+    }
+  };
+
+  const handleDownloadConsoleGitHubZip = async () => {
+    const html = (previewHtml || codeDraft).trim();
+    if (!detail || !html) {
+      setErrorMsg('Open an app with HTML code before exporting GitHub Pages ZIP.');
+      return;
+    }
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const resp = await fetch('/api/studio/github-pages-zip', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appName: detail.app.appName,
+          html,
+        }),
+      });
+      if (!resp.ok) {
+        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'Unable to export GitHub Pages ZIP.');
+      }
+      const blob = await resp.blob();
+      const fname =
+        resp.headers.get('X-Filename') ||
+        `${detail.app.appName.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}-github-pages.zip`;
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+      setStatusMsg(`Exported ${fname} (.nojekyll + index.html + 404.html) for GitHub Pages.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to export GitHub Pages ZIP.');
+    }
+  };
+
   const filteredEvents = useMemo(() => {
     if (!detail) return [];
     if (logFilter === 'all') return detail.analytics.events;
@@ -1133,15 +1224,16 @@ export function AppConsolePanel({
           <button
             type="button"
             onClick={() => void clearHostSession()}
-            className="text-slate-300 hover:text-white cursor-pointer"
+            className="inline-flex items-center gap-1 text-slate-300 hover:text-white cursor-pointer"
           >
+            <LogOut className="w-3.5 h-3.5" />
             Sign Out
           </button>
         </div>
       </div>
 
       {showImportBuilds && (
-        <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-3">
+        <div className="studio-surface border border-slate-800/90 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div>
               <h3 className="font-display text-sm font-semibold text-slate-100">
@@ -1154,8 +1246,9 @@ export function AppConsolePanel({
             <button
               type="button"
               onClick={() => setShowImportBuilds(false)}
-              className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
             >
+              <X className="w-3.5 h-3.5" />
               Close
             </button>
           </div>
@@ -1178,8 +1271,9 @@ export function AppConsolePanel({
                     type="button"
                     disabled={importingBuildId !== null}
                     onClick={() => void handleImportBuildById(b.buildId)}
-                    className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-md bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                   >
+                    <Download className="w-3 h-3" />
                     {importingBuildId === b.buildId ? 'Importing…' : 'Import'}
                   </button>
                 </div>
@@ -1190,7 +1284,7 @@ export function AppConsolePanel({
       )}
 
       {showCreateForm && (
-        <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row items-end gap-3">
+        <div className="studio-surface border border-slate-800/90 rounded-xl p-5 flex flex-col sm:flex-row items-end gap-3">
           <div className="flex-1 w-full">
             <label className="block text-xs text-slate-400 mb-1">App Display Name</label>
             <input
@@ -1218,8 +1312,9 @@ export function AppConsolePanel({
             type="button"
             onClick={() => void handleRegisterApp(false)}
             disabled={creatingApp}
-            className="px-4 py-2 text-sm font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] hover:bg-[#38BDF8] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
+            <Plus className="w-4 h-4" />
             {creatingApp ? 'Creating…' : 'Create App Channel'}
           </button>
         </div>
@@ -1292,28 +1387,29 @@ export function AppConsolePanel({
 
           {/* Sub-Navigation Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#111827] border border-slate-800 rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#111827] border border-slate-800 rounded-xl">
               {(
                 [
-                  ['posts', `App Posts (${apps.length})`],
-                  ['editor', 'Code & Fix Update'],
-                  ['analytics', 'Devices, Geo & Verify'],
-                  ['releases', 'Releases & Code'],
-                  ['tech', 'Tech Engine & Studio OTA'],
-                  ['settings', 'Settings & Push'],
-                  ['logs', 'Diagnostics & Logs'],
+                  ['posts', `App Posts (${apps.length})`, Layers],
+                  ['editor', 'Code & Fix Update', Code],
+                  ['analytics', 'Devices, Geo & Verify', BarChart3],
+                  ['releases', 'Releases & Code', History],
+                  ['tech', 'Tech Engine & Studio OTA', Cpu],
+                  ['settings', 'Settings & Push', SlidersHorizontal],
+                  ['logs', 'Diagnostics & Logs', Terminal],
                 ] as const
-              ).map(([id, label]) => (
+              ).map(([id, label, SubIcon]) => (
                 <button
                   key={id}
                   type="button"
                   onClick={() => setSubTab(id)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     subTab === id
-                      ? 'bg-[#0EA5E9] text-[#04101E]'
-                      : 'text-slate-400 hover:text-slate-100'
+                      ? 'bg-[#0EA5E9] text-[#04101E] font-semibold'
+                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'
                   }`}
                 >
+                  <SubIcon className="w-3.5 h-3.5 shrink-0" />
                   {label}
                 </button>
               ))}
@@ -1613,8 +1709,9 @@ export function AppConsolePanel({
                       <button
                         type="button"
                         onClick={() => setPendingZipUpload(null)}
-                        className="text-slate-400 hover:text-slate-200 cursor-pointer"
+                        className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 cursor-pointer"
                       >
+                        <X className="w-3.5 h-3.5" />
                         Cancel Archive
                       </button>
                     </div>
@@ -1635,12 +1732,13 @@ export function AppConsolePanel({
                         <button
                           type="button"
                           onClick={() => setUpdateKindDraft('patch')}
-                          className={`px-2.5 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
+                          className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
                             updateKindDraft === 'patch'
                               ? 'bg-[#0EA5E9] border-[#0EA5E9] text-[#04101E]'
                               : 'bg-[#0B111E] border-slate-800 text-slate-300'
                           }`}
                         >
+                          <Zap className="w-3.5 h-3.5" />
                           Hot Patch
                         </button>
                         <button
@@ -1649,12 +1747,13 @@ export function AppConsolePanel({
                             setUpdateKindDraft('fix_update');
                             setUpdateModeDraft('force');
                           }}
-                          className={`px-2.5 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
+                          className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
                             updateKindDraft === 'fix_update'
                               ? 'bg-amber-400 border-amber-400 text-[#04101E] font-semibold'
                               : 'bg-[#0B111E] border-slate-800 text-slate-300'
                           }`}
                         >
+                          <ShieldCheck className="w-3.5 h-3.5" />
                           Play-Store Fix Update
                         </button>
                       </div>
@@ -1771,25 +1870,60 @@ export function AppConsolePanel({
               </div>
 
               {/* Right Column: Live Draft Preview & Simulated Play Update Sheet */}
-              <div className="lg:col-span-5">
-                <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-3">
-                  <div className="flex items-center justify-between">
+              <div className="lg:col-span-5 space-y-4">
+                <div className="studio-surface border border-slate-800/90 rounded-xl p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="font-display text-sm font-semibold text-slate-100">
                         Live Update Preview
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Verify new UI &amp; Play-style update sheet
+                        Verify UI, publish web preview, or export GitHub ZIP
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setSimulateUpdateSheet((v) => !v)}
-                      className="text-xs text-sky-400 hover:text-sky-300 cursor-pointer"
-                    >
-                      {simulateUpdateSheet ? 'Hide Sheet' : 'Preview Update Prompt'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={publishingConsolePreview}
+                        onClick={() => void handlePublishConsoleLivePreview()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md bg-emerald-500/15 border border-emerald-500/45 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                      >
+                        <Share2 className="w-3 h-3" />
+                        {publishingConsolePreview ? 'Publishing…' : 'Publish'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadConsoleGitHubZip()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                      >
+                        <FolderArchive className="w-3 h-3 text-sky-400" />
+                        GitHub ZIP
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSimulateUpdateSheet((v) => !v)}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-sky-400 hover:text-sky-300 cursor-pointer"
+                      >
+                        <Eye className="w-3 h-3" />
+                        {simulateUpdateSheet ? 'Hide Sheet' : 'Prompt'}
+                      </button>
+                    </div>
                   </div>
+
+                  {consolePublishedUrl && (
+                    <div className="bg-emerald-950/35 border border-emerald-500/40 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono text-emerald-200 truncate">{consolePublishedUrl}</span>
+                      <a
+                        href={consolePublishedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-400 text-[#04101E] font-semibold shrink-0"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Open
+                      </a>
+                    </div>
+                  )}
 
                   <div className="mx-auto w-full max-w-[360px] rounded-[34px] bg-[#070B14] border-2 border-slate-700/80 p-2.5 shadow-2xl">
                     <div className="flex items-center justify-between px-4 py-1.5 text-[11px] font-mono text-slate-300 bg-[#0B111E] rounded-t-[24px] border-b border-slate-800">
@@ -1841,16 +1975,18 @@ export function AppConsolePanel({
                                 <button
                                   type="button"
                                   onClick={() => setSimulateUpdateSheet(false)}
-                                  className="flex-1 py-2 text-xs font-semibold rounded-lg bg-amber-400 text-[#04101E] cursor-pointer"
+                                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg bg-amber-400 text-[#04101E] cursor-pointer"
                                 >
+                                  <Download className="w-3.5 h-3.5" />
                                   Install New APK
                                 </button>
                               )}
                               <button
                                 type="button"
                                 onClick={() => setSimulateUpdateSheet(false)}
-                                className="flex-1 py-2 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] cursor-pointer"
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg bg-[#0EA5E9] text-[#04101E] cursor-pointer"
                               >
+                                <ArrowUpCircle className="w-3.5 h-3.5" />
                                 {updateKindDraft === 'fix_update'
                                   ? 'Replace & Update Now'
                                   : 'Update Now'}
@@ -1859,8 +1995,9 @@ export function AppConsolePanel({
                                 <button
                                   type="button"
                                   onClick={() => setSimulateUpdateSheet(false)}
-                                  className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-300 cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-300 cursor-pointer"
                                 >
+                                  <X className="w-3.5 h-3.5" />
                                   Later
                                 </button>
                               )}
@@ -2251,23 +2388,25 @@ export function AppConsolePanel({
                       <button
                         type="button"
                         onClick={() => setStudioFixKind('patch')}
-                        className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
                           studioFixKind === 'patch'
                             ? 'bg-[#0EA5E9] border-[#0EA5E9] text-[#04101E]'
                             : 'bg-[#0B111E] border-slate-800 text-slate-300'
                         }`}
                       >
+                        <Zap className="w-3.5 h-3.5" />
                         Standard OTA Patch
                       </button>
                       <button
                         type="button"
                         onClick={() => setStudioFixKind('fix_update')}
-                        className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
                           studioFixKind === 'fix_update'
                             ? 'bg-amber-400 border-amber-400 text-[#04101E]'
                             : 'bg-[#0B111E] border-slate-800 text-slate-300'
                         }`}
                       >
+                        <ShieldCheck className="w-3.5 h-3.5" />
                         Play-Store Fix Update
                       </button>
                     </div>
@@ -2365,12 +2504,13 @@ export function AppConsolePanel({
                               type="button"
                               disabled={togglingTechId === mod.id}
                               onClick={() => void handleToggleGlobalTechModule(mod.id, !mod.enabled)}
-                              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md cursor-pointer ${
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md cursor-pointer ${
                                 mod.enabled
                                   ? 'bg-[#0EA5E9] text-[#04101E]'
                                   : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                               }`}
                             >
+                              {mod.enabled ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
                               {mod.enabled ? 'Active' : 'Enable'}
                             </button>
                           </div>
@@ -2520,16 +2660,16 @@ export function AppConsolePanel({
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                     {(
                       [
-                        ['mic', 'Microphone'],
-                        ['camera', 'Camera'],
-                        ['files', 'File Access'],
-                        ['screen', 'Screen Share'],
-                        ['floating', 'Floating PiP'],
-                        ['background', 'Background'],
-                        ['location', 'Location GPS'],
-                        ['notifications', 'Notifications'],
-                      ] as Array<[CapabilityKey, string]>
-                    ).map(([key, label]) => {
+                        ['mic', 'Microphone', Mic],
+                        ['camera', 'Camera', Camera],
+                        ['files', 'File Access', FolderArchive],
+                        ['screen', 'Screen Share', Monitor],
+                        ['floating', 'Floating PiP', PictureInPicture2],
+                        ['background', 'Background', Radio],
+                        ['location', 'Location GPS', MapPin],
+                        ['notifications', 'Notifications', Bell],
+                      ] as Array<[CapabilityKey, string, typeof Mic]>
+                    ).map(([key, label, CapIcon]) => {
                       const active = capabilitiesDraft[key];
                       return (
                         <button
@@ -2538,15 +2678,18 @@ export function AppConsolePanel({
                           onClick={() =>
                             setCapabilitiesDraft((prev) => ({ ...prev, [key]: !prev[key] }))
                           }
-                          className={`p-3 rounded-lg border text-left text-xs font-medium flex items-center justify-between cursor-pointer ${
+                          className={`p-3 rounded-lg border text-left text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
                             active
                               ? 'border-sky-500/80 bg-sky-500/10 text-slate-100'
                               : 'border-slate-800 bg-[#0B111E] text-slate-400 hover:border-slate-700'
                           }`}
                         >
-                          <span>{label}</span>
+                          <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                            <CapIcon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-sky-400' : 'text-slate-500'}`} />
+                            <span className="truncate">{label}</span>
+                          </span>
                           <span
-                            className={`w-4 h-4 rounded flex items-center justify-center ${
+                            className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${
                               active ? 'bg-[#0EA5E9] text-[#04101E]' : 'bg-slate-800 text-transparent'
                             }`}
                           >

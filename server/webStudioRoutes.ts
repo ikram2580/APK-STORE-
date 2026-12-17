@@ -58,6 +58,13 @@ import {
   saveStudioSelfApkBinary,
 } from './otaStore.ts';
 import { getDefaultEnabledTechModuleIds } from './techModules.ts';
+import {
+  buildGitHubPagesZip,
+  deletePublishedPreview,
+  listPublishedPreviews,
+  publishBundleToGitHubRepo,
+  publishLivePreview,
+} from './githubPreview.ts';
 
 interface CachedUploadSession {
   id: string;
@@ -889,6 +896,8 @@ export function createWebStudioRouter(): express.Router {
         siteDescription: bundled.siteDescription,
         themeColor: bundled.themeColor,
         mode: bundled.mode,
+        renderInlineHtml: Boolean(bundled.renderInlineHtml),
+        githubWarning: bundled.githubWarning,
         probeSucceeded: bundled.probeSucceeded,
         capabilities: bundled.capabilities,
         bundleFilename: bundled.filename,
@@ -899,6 +908,121 @@ export function createWebStudioRouter(): express.Router {
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Could not fetch or package website URL.',
+      });
+    }
+  });
+
+  router.get('/github-status', (_req, res) => {
+    res.json({
+      serverTokenConfigured: Boolean((process.env.GITHUB_TOKEN || '').trim()),
+    });
+  });
+
+  router.get('/previews', (_req, res) => {
+    res.json({
+      previews: listPublishedPreviews(30),
+    });
+  });
+
+  router.post('/publish-preview', (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        appName?: string;
+        title?: string;
+        html?: string;
+        sourceFilename?: string;
+        previewId?: string;
+      };
+      const html = typeof body.html === 'string' ? body.html : '';
+      if (!html.trim()) {
+        res.status(400).json({ error: 'Provide project HTML or code before publishing a live preview.' });
+        return;
+      }
+      const meta = publishLivePreview({
+        appName: body.appName || 'Vexo Preview',
+        title: body.title,
+        html,
+        sourceFilename: body.sourceFilename,
+        previewId: body.previewId,
+      });
+      res.json({
+        ok: true,
+        preview: meta,
+        previewPath: `/p/${meta.previewId}`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to publish live web preview.',
+      });
+    }
+  });
+
+  router.delete('/previews/:id', (req, res) => {
+    const ok = deletePublishedPreview(String(req.params.id || ''));
+    if (!ok) {
+      res.status(404).json({ error: 'Published preview not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.post('/github-pages-zip', (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        appName?: string;
+        html?: string;
+        iconBase64?: string;
+      };
+      const iconBytes =
+        typeof body.iconBase64 === 'string' && body.iconBase64.trim()
+          ? decodeBase64Strict(body.iconBase64)
+          : undefined;
+      const pkg = buildGitHubPagesZip({
+        appName: body.appName || 'Vexo App',
+        html: typeof body.html === 'string' ? body.html : '',
+        iconBytes,
+      });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${pkg.filename}"`);
+      res.setHeader('Content-Length', String(pkg.bytes.length));
+      res.setHeader('X-Filename', pkg.filename);
+      res.send(pkg.bytes);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to build GitHub Pages bundle.',
+      });
+    }
+  });
+
+  router.post('/publish-github', async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        ownerRepo?: string;
+        branch?: string;
+        appName?: string;
+        html?: string;
+        iconBase64?: string;
+      };
+      const iconBytes =
+        typeof body.iconBase64 === 'string' && body.iconBase64.trim()
+          ? decodeBase64Strict(body.iconBase64)
+          : undefined;
+      const published = await publishBundleToGitHubRepo({
+        ownerRepo: body.ownerRepo || '',
+        branch: body.branch || 'gh-pages',
+        appName: body.appName || 'Vexo App',
+        html: typeof body.html === 'string' ? body.html : '',
+        iconBytes,
+      });
+      res.json({
+        ok: true,
+        ...published,
+      });
+    } catch (err) {
+      const code = (err as Error & { code?: string })?.code;
+      res.status(code === 'GITHUB_TOKEN_MISSING' ? 412 : 400).json({
+        error: err instanceof Error ? err.message : 'Unable to publish to GitHub.',
+        code: code || 'GITHUB_PUBLISH_FAILED',
       });
     }
   });
