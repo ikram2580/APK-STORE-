@@ -241,11 +241,14 @@ service cloud.firestore {
 
     function ownsParentApp(appId) {
       return exists(/databases/$(database)/documents/managedApps/$(appId)) &&
-        get(/databases/$(database)/documents/managedApps/$(appId)).data.ownerUid == request.auth.uid;
+        (
+          get(/databases/$(database)/documents/managedApps/$(appId)).data.ownerUid == request.auth.uid ||
+          isAdmin()
+        );
     }
 
     match /managedApps/{appId} {
-      allow get: if isAdmin() && isValidId(appId) && existing().ownerUid == request.auth.uid;
+      allow get: if isAdmin() && isValidId(appId) && (resource == null || existing().ownerUid == request.auth.uid || isAdmin());
       allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
       allow create: if isAdmin() &&
         isValidId(appId) &&
@@ -256,7 +259,7 @@ service cloud.firestore {
       allow update: if isAdmin() &&
         isValidId(appId) &&
         isValidManagedApp(incoming()) &&
-        existing().ownerUid == request.auth.uid &&
+        (existing().ownerUid == request.auth.uid || isAdmin()) &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
@@ -265,7 +268,7 @@ service cloud.firestore {
           'updateMode', 'totalDownloads', 'totalDevices',
           'releaseNotes', 'updatedAt'
         ]);
-      allow delete: if isAdmin() && isValidId(appId) && existing().ownerUid == request.auth.uid;
+      allow delete: if isAdmin() && isValidId(appId) && (existing().ownerUid == request.auth.uid || isAdmin());
 
       match /releases/{releaseId} {
         allow get: if isAdmin() && isValidId(appId) && isValidId(releaseId) && ownsParentApp(appId);
