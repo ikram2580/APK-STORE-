@@ -1,4 +1,5 @@
 import {
+  deleteDoc,
   doc,
   getDoc,
   serverTimestamp,
@@ -23,6 +24,20 @@ function normalizeUpdateMode(raw: unknown): OtaUpdateMode {
   return raw === 'force' || raw === 'auto' || raw === 'prompt' ? raw : 'prompt';
 }
 
+const MANAGED_APP_ALLOWED_KEYS = new Set([
+  'ownerUid',
+  'appName',
+  'packageName',
+  'currentVersionCode',
+  'currentVersionName',
+  'updateMode',
+  'totalDownloads',
+  'totalDevices',
+  'releaseNotes',
+  'createdAt',
+  'updatedAt',
+]);
+
 /**
  * Synchronizes a managed app, its latest release snapshot, and recent device telemetry
  * into Firestore (`managedApps/{appId}`) under the signed-in host account.
@@ -31,6 +46,7 @@ export async function syncManagedAppToFirestore(params: {
   detail: ManagedAppDetail;
   sourceTextForCloud?: string;
 }): Promise<void> {
+  if (!db || !auth) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
 
@@ -50,18 +66,30 @@ export async function syncManagedAppToFirestore(params: {
     appName: clampString(detail.app.appName, 'App', 1, 80),
     currentVersionCode: Math.max(
       1,
-      Math.min(100_000, Math.floor(Number(detail.app.currentVersionCode) || 1))
+      Math.min(100_000, Math.trunc(Number(detail.app.currentVersionCode) || 1))
     ),
     currentVersionName: clampString(detail.app.currentVersionName, '1.0.0', 1, 32),
     updateMode: normalizeUpdateMode(detail.app.updateMode),
-    totalDownloads: Math.max(0, Math.floor(Number(detail.analytics.totalDownloads) || 0)),
-    totalDevices: Math.max(0, Math.floor(Number(detail.analytics.uniqueDevices) || 0)),
+    totalDownloads: Math.max(0, Math.trunc(Number(detail.analytics.totalDownloads) || 0)),
+    totalDevices: Math.max(0, Math.trunc(Number(detail.analytics.uniqueDevices) || 0)),
     releaseNotes: String(detail.app.releaseNotes ?? '').slice(0, 600),
     updatedAt: serverTimestamp(),
   };
 
   try {
-    if (!existingSnap.exists()) {
+    const existingData = existingSnap.exists() ? existingSnap.data() : null;
+    const hasLegacyShape =
+      !!existingData &&
+      (existingData.ownerUid !== user.uid ||
+        !existingData.createdAt ||
+        typeof existingData.packageName !== 'string' ||
+        Object.keys(existingData).some((k) => !MANAGED_APP_ALLOWED_KEYS.has(k)));
+
+    if (hasLegacyShape) {
+      await deleteDoc(appRef);
+    }
+
+    if (!existingSnap.exists() || hasLegacyShape) {
       await setDoc(appRef, {
         ownerUid: user.uid,
         packageName: clampString(detail.app.packageName, 'com.vexo.app', 3, 140),

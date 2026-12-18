@@ -126,6 +126,9 @@ export interface ServerHardeningMetrics {
   verifiedReleasesSigned: number;
   fixUpdatesPublished: number;
   studioFixUpdatesPushed: number;
+  releasesPurged?: number;
+  unauthorizedBlocked?: number;
+  appTokensVerified?: number;
   lastBlockedAt: string | null;
   shieldGrade: string;
 }
@@ -338,6 +341,7 @@ export interface OtaPushNotificationRow {
   title: string;
   body: string;
   actionUrl?: string;
+  priority?: 'normal' | 'urgent';
   targetVersionCode?: number;
   createdAt: string;
   deliveredCount: number;
@@ -356,6 +360,8 @@ export interface OtaReleaseRow {
   releaseSig?: string;
   requiresApkReinstall?: boolean;
   purgeOldCache?: boolean;
+  purged?: boolean;
+  purgedAt?: string;
   enabledTechModules?: string[];
   createdAt: string;
 }

@@ -11,6 +11,7 @@ import {
   Share2,
   Trash2,
 } from 'lucide-react';
+import { getHostAuthHeaders } from '../lib/hostAuth';
 import { PublishedPreviewMeta } from '../types/studio';
 
 interface LivePublishPanelProps {
@@ -52,9 +53,10 @@ export function LivePublishPanel({
   const refreshAll = useCallback(async () => {
     setLoadingList(true);
     try {
+      const headers = await getHostAuthHeaders();
       const [prevResp, ghResp] = await Promise.all([
-        fetch('/api/studio/previews', { credentials: 'include' }),
-        fetch('/api/studio/github-status', { credentials: 'include' }),
+        fetch('/api/studio/previews', { credentials: 'include', headers }),
+        fetch('/api/studio/github-status', { credentials: 'include', headers }),
       ]);
       if (prevResp.ok) {
         const data = (await prevResp.json()) as { previews?: PublishedPreviewMeta[] };
@@ -90,10 +92,11 @@ export function LivePublishPanel({
     setNotice(null);
     setPublishingLive(true);
     try {
+      const authHeaders = await getHostAuthHeaders();
       const resp = await fetch('/api/studio/publish-preview', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           appName: appName.trim() || 'Vexo Preview',
           sourceFilename: sourceFilename || 'index.html',
@@ -128,10 +131,11 @@ export function LivePublishPanel({
     setNotice(null);
     setDownloadingZip(true);
     try {
+      const authHeaders = await getHostAuthHeaders();
       const resp = await fetch('/api/studio/github-pages-zip', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           appName: appName.trim() || 'Vexo App',
           html: htmlContent,
@@ -175,10 +179,11 @@ export function LivePublishPanel({
     setNotice(null);
     setPushingGithub(true);
     try {
+      const authHeaders = await getHostAuthHeaders();
       const resp = await fetch('/api/studio/publish-github', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           ownerRepo: ownerRepo.trim(),
           branch: branch.trim() || 'gh-pages',
@@ -212,9 +217,11 @@ export function LivePublishPanel({
 
   const handleDeletePreview = async (previewId: string) => {
     try {
+      const headers = await getHostAuthHeaders();
       const resp = await fetch(`/api/studio/previews/${encodeURIComponent(previewId)}`, {
         method: 'DELETE',
         credentials: 'include',
+        headers,
       });
       if (resp.ok) {
         await refreshAll();

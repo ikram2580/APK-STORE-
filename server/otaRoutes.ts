@@ -5,6 +5,7 @@ import { getAdminStats, getBuildFullArchive } from './botStore.ts';
 import { trustedStudioCorsMiddleware } from './trustedCors.ts';
 import {
   attachRebuiltApk,
+  broadcastPushNotificationToApps,
   buildAppAnalyticsSummary,
   bumpSemver,
   createOrRegisterOtaApp,
@@ -21,6 +22,7 @@ import {
   OtaUpdateKind,
   OtaUpdateMode,
   publishOtaCodeUpdate,
+  purgeLegacyReleasesNow,
   pushStudioSelfFixUpdate,
   readLatestApkFile,
   readLatestSourceText,
@@ -53,9 +55,13 @@ import {
 } from './mobileStudioBundle.ts';
 import { buildInteractivePreviewHtml } from './webStudioRoutes.ts';
 import {
+  deriveAppClientToken,
   getServerHardeningMetrics,
+  recordAppTokenVerified,
+  recordUnauthorizedBlocked,
   sha256Hex,
   signReleaseManifest,
+  verifyAppClientToken,
 } from './serverHardening.ts';
 import {
   deleteCustomTechModule,
@@ -117,9 +123,20 @@ function extractExpectedFeatureIds(html: string): string[] {
   return ids;
 }
 
+function extractAppTokenFromRequest(
+  req: express.Request,
+  bodyToken?: unknown
+): string {
+  const hdr = req.header('x-app-token');
+  if (hdr && hdr.trim()) return hdr.trim();
+  if (typeof bodyToken === 'string' && bodyToken.trim()) return bodyToken.trim();
+  if (typeof req.query.t === 'string' && req.query.t.trim()) return req.query.t.trim();
+  return '';
+}
+
 /**
- * Public OTA delivery & telemetry endpoints called by installed Android APKs.
- * Scoped CORS allows Android WebViews (`file://` / `null` origin) without affecting authenticated routes.
+ * Isolated OTA delivery & passive telemetry endpoints called by installed Android APKs.
+ * Zero-Trust: each client APK holds only an HMAC-SHA256 channel token locked to its own appId.
  */
 export function createPublicOtaRouter(): express.Router {
   const router = express.Router();
@@ -128,10 +145,10 @@ export function createPublicOtaRouter(): express.Router {
   router.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-App-Token');
     res.setHeader(
       'Access-Control-Expose-Headers',
-      'X-Bundle-Sha256, X-Release-Sig, X-Studio-Version, X-Fix-Seq'
+      'X-Bundle-Sha256, X-Release-Sig, X-Studio-Version, X-Fix-Seq, X-Min-Version-Code, X-Purge-Old-Code, Content-Disposition'
     );
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -144,6 +161,7 @@ export function createPublicOtaRouter(): express.Router {
     try {
       const body = (req.body || {}) as {
         appId?: string;
+        appToken?: string;
         deviceId?: string;
         versionCode?: number;
         versionName?: string;
@@ -166,6 +184,17 @@ export function createPublicOtaRouter(): express.Router {
         res.status(400).json({ error: 'Valid appId and deviceId are required.' });
         return;
       }
+
+      const appToken = extractAppTokenFromRequest(req, body.appToken);
+      if (!verifyAppClientToken(body.appId, appToken)) {
+        recordUnauthorizedBlocked();
+        res.status(403).json({
+          error: 'Isolated app-channel signature verification failed.',
+          code: 'APP_CHANNEL_FORBIDDEN',
+        });
+        return;
+      }
+      recordAppTokenVerified();
 
       const vCode =
         typeof body.versionCode === 'number' && Number.isFinite(body.versionCode)
@@ -199,6 +228,7 @@ export function createPublicOtaRouter(): express.Router {
       const pendingNotifications = getAppPendingNotifications(result.app.appId).filter(
         (n) => !n.targetVersionCode || n.targetVersionCode <= result.app.currentVersionCode
       );
+      const verifiedToken = deriveAppClientToken(result.app.appId);
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
@@ -222,7 +252,7 @@ export function createPublicOtaRouter(): express.Router {
         pendingNotifications,
         bundleUrl: `${origin}/api/ota/bundle/${result.app.appId}?v=${result.app.currentVersionCode}`,
         apkUrl: result.app.hasApk
-          ? `${origin}/api/ota/apk/${result.app.appId}?v=${result.app.currentVersionCode}`
+          ? `${origin}/api/ota/apk/${result.app.appId}?v=${result.app.currentVersionCode}&t=${encodeURIComponent(verifiedToken)}`
           : undefined,
       });
     } catch (err) {
@@ -232,13 +262,41 @@ export function createPublicOtaRouter(): express.Router {
     }
   });
 
-  router.get('/bundle/:appId', (req, res) => {
+  router.get('/bundle/:appId', async (req, res) => {
     const appId = req.params.appId;
     if (!isValidOtaId(appId)) {
       res.status(400).send('Invalid appId');
       return;
     }
+    const appTok = extractAppTokenFromRequest(req);
+    const hasAppTok = verifyAppClientToken(appId, appTok);
+    const hasHostAuth = hasAppTok ? null : await verifyHostBearerToken(req.header('authorization'));
+    if (!hasAppTok && !hasHostAuth) {
+      recordUnauthorizedBlocked();
+      res.status(403).send('Isolated app-channel signature verification failed.');
+      return;
+    }
+    if (hasAppTok) recordAppTokenVerified();
+
     const app = getOtaApp(appId);
+    const reqVersionRaw = req.query.rel ?? req.query.v;
+    const reqVersion =
+      typeof reqVersionRaw === 'string' && /^\d+$/.test(reqVersionRaw)
+        ? parseInt(reqVersionRaw, 10)
+        : null;
+    if (
+      app &&
+      reqVersion !== null &&
+      reqVersion < (app.minSupportedVersionCode || 1)
+    ) {
+      res
+        .status(410)
+        .send(
+          `Release v${reqVersion} has been permanently removed. Minimum supported version is v${app.minSupportedVersionCode || app.currentVersionCode}.`
+        );
+      return;
+    }
+
     const htmlBytes = readReleaseShieldedHtml(appId);
     if (!htmlBytes) {
       res.status(404).send('Bundle not found');
@@ -248,18 +306,30 @@ export function createPublicOtaRouter(): express.Router {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Bundle-Sha256', digest);
+    res.setHeader('X-Min-Version-Code', String(app?.minSupportedVersionCode || 1));
+    res.setHeader('X-Purge-Old-Code', app?.purgeOldCache !== false ? '1' : '0');
     if (app?.releaseSig) {
       res.setHeader('X-Release-Sig', app.releaseSig);
     }
     res.send(htmlBytes);
   });
 
-  router.get('/apk/:appId', (req, res) => {
+  router.get('/apk/:appId', async (req, res) => {
     const appId = req.params.appId;
     if (!isValidOtaId(appId)) {
       res.status(400).json({ error: 'Invalid appId' });
       return;
     }
+    const appTok = extractAppTokenFromRequest(req);
+    const hasAppTok = verifyAppClientToken(appId, appTok);
+    const hasHostAuth = hasAppTok ? null : await verifyHostBearerToken(req.header('authorization'));
+    if (!hasAppTok && !hasHostAuth) {
+      recordUnauthorizedBlocked();
+      res.status(403).json({ error: 'Isolated app-channel signature verification failed.' });
+      return;
+    }
+    if (hasAppTok) recordAppTokenVerified();
+
     const apk = readLatestApkFile(appId);
     if (!apk) {
       res.status(404).json({ error: 'No APK binary compiled for this release yet.' });
@@ -274,6 +344,7 @@ export function createPublicOtaRouter(): express.Router {
   router.post('/event', (req, res) => {
     const body = (req.body || {}) as {
       appId?: string;
+      appToken?: string;
       deviceId?: string;
       type?: string;
       versionCode?: number;
@@ -286,6 +357,14 @@ export function createPublicOtaRouter(): express.Router {
       res.status(400).json({ error: 'Invalid identifiers.' });
       return;
     }
+    const appToken = extractAppTokenFromRequest(req, body.appToken);
+    if (!verifyAppClientToken(body.appId, appToken)) {
+      recordUnauthorizedBlocked();
+      res.status(403).json({ error: 'Isolated app-channel signature verification failed.' });
+      return;
+    }
+    recordAppTokenVerified();
+
     const allowedType =
       body.type === 'update_installed' ||
       body.type === 'runtime_error' ||
@@ -315,6 +394,7 @@ export function createPublicOtaRouter(): express.Router {
   router.post('/notifications-ack', (req, res) => {
     const body = (req.body || {}) as {
       appId?: string;
+      appToken?: string;
       deviceId?: string;
       notificationIds?: string[];
     };
@@ -322,6 +402,14 @@ export function createPublicOtaRouter(): express.Router {
       res.status(400).json({ error: 'Invalid identifiers.' });
       return;
     }
+    const appToken = extractAppTokenFromRequest(req, body.appToken);
+    if (!verifyAppClientToken(body.appId, appToken)) {
+      recordUnauthorizedBlocked();
+      res.status(403).json({ error: 'Isolated app-channel signature verification failed.' });
+      return;
+    }
+    recordAppTokenVerified();
+
     const ids = Array.isArray(body.notificationIds)
       ? body.notificationIds.filter((id): id is string => typeof id === 'string').slice(0, 15)
       : [];
@@ -330,6 +418,15 @@ export function createPublicOtaRouter(): express.Router {
   });
 
   router.get('/studio-manifest', async (req, res) => {
+    const decoded = await verifyHostBearerToken(req.header('authorization'));
+    if (!decoded) {
+      recordUnauthorizedBlocked();
+      res.status(401).json({
+        ok: false,
+        error: 'Exclusive Host Google sign-in required for Studio OTA.',
+      });
+      return;
+    }
     try {
       const studioConfig = getStudioSelfReleaseConfig();
       const studioOrigin = resolvePublicOrigin(req);
@@ -390,6 +487,12 @@ export function createPublicOtaRouter(): express.Router {
   });
 
   router.get('/studio-bundle', async (req, res) => {
+    const decoded = await verifyHostBearerToken(req.header('authorization'));
+    if (!decoded) {
+      recordUnauthorizedBlocked();
+      res.status(401).send('Exclusive Host Google sign-in required.');
+      return;
+    }
     try {
       void ensureTelegramBotActive().catch(() => undefined);
       const studioConfig = getStudioSelfReleaseConfig();
@@ -433,7 +536,13 @@ export function createPublicOtaRouter(): express.Router {
     }
   });
 
-  router.get('/studio-apk', (_req, res) => {
+  router.get('/studio-apk', async (req, res) => {
+    const decoded = await verifyHostBearerToken(req.header('authorization'));
+    if (!decoded) {
+      recordUnauthorizedBlocked();
+      res.status(401).json({ error: 'Exclusive Host Google sign-in required.' });
+      return;
+    }
     const apk = readStudioSelfApkBinary();
     if (!apk) {
       res.status(404).json({ error: 'Vexo Studio replacement APK not built yet.' });
@@ -459,6 +568,7 @@ export function createManagedAppsRouter(): express.Router {
   router.use(async (req, res, next) => {
     const decoded = await verifyHostBearerToken(req.header('authorization'));
     if (!decoded) {
+      recordUnauthorizedBlocked();
       res.status(401).json({
         error: 'Sign in with your Host Google account to manage app code, updates, and analytics.',
       });
@@ -722,6 +832,7 @@ export function createManagedAppsRouter(): express.Router {
         caps,
         {
           appId,
+          appToken: deriveAppClientToken(appId),
           otaBaseUrl,
           versionCode: 1,
           versionName: '1.0.0',
@@ -801,6 +912,7 @@ export function createManagedAppsRouter(): express.Router {
         caps,
         {
           appId,
+          appToken: deriveAppClientToken(appId),
           otaBaseUrl,
           versionCode: 1,
           versionName: '1.0.0',
@@ -890,6 +1002,8 @@ export function createManagedAppsRouter(): express.Router {
         releaseSig: r.releaseSig,
         requiresApkReinstall: Boolean(r.requiresApkReinstall),
         purgeOldCache: Boolean(r.purgeOldCache),
+        purged: Boolean(r.purged),
+        purgedAt: r.purgedAt,
         enabledTechModules: r.enabledTechModules || [],
         createdAt: r.createdAt,
       })),
@@ -942,6 +1056,7 @@ export function createManagedAppsRouter(): express.Router {
         updateMode?: OtaUpdateMode;
         updateKind?: OtaUpdateKind;
         purgeOldCache?: boolean;
+        purgePreviousCode?: boolean;
         requiresApkReinstall?: boolean;
         minSupportedVersionCode?: number;
         techModules?: string[];
@@ -991,6 +1106,7 @@ export function createManagedAppsRouter(): express.Router {
           ? body.techModules
           : app.enabledTechModules;
 
+      const appToken = deriveAppClientToken(app.appId);
       const shieldedBundle = applySecurityShield(
         'index.html',
         Buffer.from(preview.previewHtml, 'utf8'),
@@ -1000,6 +1116,7 @@ export function createManagedAppsRouter(): express.Router {
         caps,
         {
           appId: app.appId,
+          appToken,
           otaBaseUrl,
           versionCode: nextVersionCode,
           versionName: nextVersionName,
@@ -1017,6 +1134,10 @@ export function createManagedAppsRouter(): express.Router {
         updateKind,
         requiresApkReinstall: Boolean(body.requiresApkReinstall),
         purgeOldCache: updateKind === 'fix_update' ? true : body.purgeOldCache !== false,
+        purgePreviousCode:
+          typeof body.purgePreviousCode === 'boolean'
+            ? body.purgePreviousCode
+            : updateKind === 'fix_update',
         minSupportedVersionCode: body.minSupportedVersionCode,
         enabledTechModules,
         sourceFilename: filename,
@@ -1036,6 +1157,7 @@ export function createManagedAppsRouter(): express.Router {
             caps,
             {
               appId: updated.appId,
+              appToken: deriveAppClientToken(updated.appId),
               otaBaseUrl,
               versionCode: updated.currentVersionCode,
               versionName: updated.currentVersionName,
@@ -1164,18 +1286,97 @@ export function createManagedAppsRouter(): express.Router {
     });
   });
 
+  router.post('/broadcast-push', (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        appIds?: string[];
+        title?: string;
+        body?: string;
+        actionUrl?: string;
+        priority?: 'normal' | 'urgent';
+      };
+      const results = broadcastPushNotificationToApps({
+        appIds: Array.isArray(body.appIds) ? body.appIds : undefined,
+        title: String(body.title || ''),
+        body: String(body.body || ''),
+        actionUrl: typeof body.actionUrl === 'string' ? body.actionUrl : undefined,
+        priority: body.priority === 'urgent' ? 'urgent' : 'normal',
+      });
+      res.json({
+        ok: true,
+        deliveredTargets: results.length,
+        results,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to broadcast push notification.',
+      });
+    }
+  });
+
+  router.post('/:appId/test-checkin', async (req, res) => {
+    try {
+      const app = getOtaApp(req.params.appId);
+      if (!app) {
+        res.status(404).json({ error: 'Managed app not found.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        deviceId?: string;
+        versionCode?: number;
+        versionName?: string;
+        userAgent?: string;
+        platform?: string;
+        screen?: string;
+        language?: string;
+        timezone?: string;
+      };
+      const deviceId = isValidOtaId(body.deviceId)
+        ? body.deviceId
+        : `dev_sim_${Date.now().toString(36)}`;
+      const result = await recordDeviceCheckin({
+        appId: app.appId,
+        deviceId,
+        versionCode:
+          typeof body.versionCode === 'number' && Number.isFinite(body.versionCode)
+            ? Math.max(1, Math.floor(body.versionCode))
+            : app.currentVersionCode,
+        versionName: String(body.versionName || app.currentVersionName),
+        userAgent: String(body.userAgent || req.header('user-agent') || ''),
+        platform: String(body.platform || 'Android'),
+        screen: String(body.screen || '412x915'),
+        language: String(body.language || req.header('accept-language') || 'en'),
+        timezone: String(body.timezone || 'UTC'),
+        remoteIp: req.ip,
+        headers: req.headers,
+      });
+      res.json({
+        ok: true,
+        appId: result.app.appId,
+        deviceId: result.device.deviceId,
+        latestVersionName: result.app.currentVersionName,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to simulate device check-in.',
+      });
+    }
+  });
+
   router.post('/:appId/push-notification', (req, res) => {
     try {
       const body = (req.body || {}) as {
         title?: string;
         body?: string;
         actionUrl?: string;
+        priority?: 'normal' | 'urgent';
         targetVersionCode?: number;
       };
       const record = enqueueAppPushNotification(req.params.appId, {
         title: String(body.title || ''),
         body: String(body.body || ''),
         actionUrl: typeof body.actionUrl === 'string' ? body.actionUrl : undefined,
+        priority: body.priority === 'urgent' ? 'urgent' : 'normal',
         targetVersionCode:
           typeof body.targetVersionCode === 'number' ? body.targetVersionCode : undefined,
       });
@@ -1188,6 +1389,21 @@ export function createManagedAppsRouter(): express.Router {
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to schedule push notification.',
+      });
+    }
+  });
+
+  router.post('/:appId/purge-legacy', (req, res) => {
+    try {
+      const body = (req.body || {}) as { releaseId?: string };
+      const result = purgeLegacyReleasesNow(
+        req.params.appId,
+        typeof body.releaseId === 'string' && body.releaseId.trim() ? body.releaseId.trim() : undefined
+      );
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to purge legacy release code.',
       });
     }
   });
@@ -1232,6 +1448,7 @@ export function createManagedAppsRouter(): express.Router {
         caps,
         {
           appId: app.appId,
+          appToken: deriveAppClientToken(app.appId),
           otaBaseUrl,
           versionCode: app.currentVersionCode,
           versionName: app.currentVersionName,

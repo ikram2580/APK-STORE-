@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import type { AppCapabilitiesConfig, BrandAdConfig } from './securityShield.ts';
 import {
   recordReleaseSigned,
+  recordReleasesPurged,
   recordStudioFixUpdatePushed,
   sha256Hex,
   signReleaseManifest,
@@ -41,6 +42,8 @@ export interface OtaReleaseRecord {
   releaseSig?: string;
   requiresApkReinstall?: boolean;
   purgeOldCache?: boolean;
+  purged?: boolean;
+  purgedAt?: string;
   enabledTechModules?: string[];
   relSourceFile: string;
   relShieldedHtmlFile: string;
@@ -107,6 +110,7 @@ export interface OtaPushNotificationRecord {
   title: string;
   body: string;
   actionUrl?: string;
+  priority?: 'normal' | 'urgent';
   targetVersionCode?: number;
   createdAt: string;
   deliveredCount: number;
@@ -968,6 +972,7 @@ export function publishOtaCodeUpdate(params: {
   updateKind?: OtaUpdateKind;
   requiresApkReinstall?: boolean;
   purgeOldCache?: boolean;
+  purgePreviousCode?: boolean;
   minSupportedVersionCode?: number;
   enabledTechModules?: string[];
   sourceFilename?: string;
@@ -994,6 +999,9 @@ export function publishOtaCodeUpdate(params: {
     : Math.max(app.minSupportedVersionCode || 1, params.minSupportedVersionCode || 1);
   // Always wipe stale cached bundles when code changes so old files never linger on device
   const purgeOldCache = params.purgeOldCache !== false;
+  const shouldShredServerHistory = isFix
+    ? params.purgePreviousCode !== false
+    : Boolean(params.purgePreviousCode);
   const requiresApkReinstall = Boolean(params.requiresApkReinstall);
   const techModules =
     Array.isArray(params.enabledTechModules) && params.enabledTechModules.length > 0
@@ -1015,6 +1023,30 @@ export function publishOtaCodeUpdate(params: {
   const relShieldedHtmlFile = `${app.appId}_v${nextVersionCode}_shielded.html`;
   fs.writeFileSync(safeResolveUnder(BUNDLES_DIR, relSourceFile), params.rawSourceBytes);
   fs.writeFileSync(safeResolveUnder(BUNDLES_DIR, relShieldedHtmlFile), params.shieldedBundleHtml);
+
+  let shreddedCount = 0;
+  if (shouldShredServerHistory) {
+    for (const prev of app.releases) {
+      if (prev.versionCode < nextVersionCode && !prev.purged) {
+        try {
+          const p1 = safeResolveUnder(BUNDLES_DIR, prev.relSourceFile);
+          if (fs.existsSync(p1)) fs.unlinkSync(p1);
+        } catch {
+          // ignore cleanup miss
+        }
+        try {
+          const p2 = safeResolveUnder(BUNDLES_DIR, prev.relShieldedHtmlFile);
+          if (fs.existsSync(p2)) fs.unlinkSync(p2);
+        } catch {
+          // ignore cleanup miss
+        }
+        prev.purged = true;
+        prev.purgedAt = now;
+        shreddedCount += 1;
+      }
+    }
+    if (shreddedCount > 0) recordReleasesPurged(shreddedCount);
+  }
 
   const rel: OtaReleaseRecord = {
     releaseId: `rel_${nextVersionCode}_${crypto.randomBytes(2).toString('hex')}`,
@@ -1059,12 +1091,63 @@ export function publishOtaCodeUpdate(params: {
     type: 'release_published',
     versionName: nextVersionName,
     detail: isFix
-      ? `Play-Store Fix Update v${nextVersionName} (old cache wiped): ${notes}`
-      : `Published OTA update v${nextVersionName}: ${notes}`,
+      ? `Play-Store Fix Update v${nextVersionName} (device cache + ${shreddedCount} old release(s) purged): ${notes}`
+      : shreddedCount > 0
+        ? `Published OTA update v${nextVersionName} (${shreddedCount} legacy release(s) purged): ${notes}`
+        : `Published OTA update v${nextVersionName}: ${notes}`,
   });
 
   writeIndexNow();
   return app;
+}
+
+export function purgeLegacyReleasesNow(
+  appId: string,
+  targetReleaseId?: string
+): { purgedCount: number; currentVersionCode: number } {
+  ensureDirs();
+  const app = getOtaApp(appId);
+  if (!app) throw new Error('Managed app not found.');
+  const now = new Date().toISOString();
+  let purgedCount = 0;
+
+  for (const rel of app.releases) {
+    if (rel.versionCode >= app.currentVersionCode) continue;
+    if (targetReleaseId && rel.releaseId !== targetReleaseId) continue;
+    if (!rel.purged) {
+      try {
+        const p1 = safeResolveUnder(BUNDLES_DIR, rel.relSourceFile);
+        if (fs.existsSync(p1)) fs.unlinkSync(p1);
+      } catch {
+        // ignore cleanup miss
+      }
+      try {
+        const p2 = safeResolveUnder(BUNDLES_DIR, rel.relShieldedHtmlFile);
+        if (fs.existsSync(p2)) fs.unlinkSync(p2);
+      } catch {
+        // ignore cleanup miss
+      }
+      rel.purged = true;
+      rel.purgedAt = now;
+      purgedCount += 1;
+    }
+  }
+
+  if (!targetReleaseId) {
+    app.minSupportedVersionCode = Math.max(app.minSupportedVersionCode || 1, app.currentVersionCode);
+    app.purgeOldCache = true;
+  }
+  app.updatedAt = now;
+  if (purgedCount > 0) {
+    recordReleasesPurged(purgedCount);
+    appendEvent(app, {
+      type: 'release_published',
+      versionName: app.currentVersionName,
+      detail: `Permanently shredded ${purgedCount} old release snapshot(s) below v${app.currentVersionName}`,
+    });
+  }
+  writeIndexNow();
+  return { purgedCount, currentVersionCode: app.currentVersionCode };
 }
 
 export function rollbackOtaRelease(appId: string, releaseId: string): OtaManagedApp {
@@ -1072,6 +1155,9 @@ export function rollbackOtaRelease(appId: string, releaseId: string): OtaManaged
   if (!app) throw new Error('Managed app not found.');
   const target = app.releases.find((r) => r.releaseId === releaseId);
   if (!target) throw new Error('Target release version not found.');
+  if (target.purged) {
+    throw new Error('This release was permanently purged by a Fix Update and cannot be restored.');
+  }
 
   const srcBytes = readReleaseSourceBytes(appId, target.releaseId);
   const shieldedBytes = readReleaseShieldedHtml(appId, target.releaseId);
@@ -1119,7 +1205,7 @@ export function readReleaseSourceBytes(appId: string, releaseId?: string): Buffe
   const rel = releaseId
     ? app.releases.find((r) => r.releaseId === releaseId)
     : app.releases[0];
-  if (!rel) return null;
+  if (!rel || rel.purged) return null;
   try {
     const filePath = safeResolveUnder(BUNDLES_DIR, rel.relSourceFile);
     return fs.existsSync(filePath) ? fs.readFileSync(filePath) : null;
@@ -1134,7 +1220,7 @@ export function readReleaseShieldedHtml(appId: string, releaseId?: string): Buff
   const rel = releaseId
     ? app.releases.find((r) => r.releaseId === releaseId)
     : app.releases[0];
-  if (!rel) return null;
+  if (!rel || rel.purged) return null;
   try {
     const filePath = safeResolveUnder(BUNDLES_DIR, rel.relShieldedHtmlFile);
     return fs.existsSync(filePath) ? fs.readFileSync(filePath) : null;
@@ -1391,14 +1477,20 @@ export function recordOtaDeviceEvent(params: {
 
 export function enqueueAppPushNotification(
   appId: string,
-  params: { title: string; body: string; actionUrl?: string; targetVersionCode?: number }
+  params: {
+    title: string;
+    body: string;
+    actionUrl?: string;
+    priority?: 'normal' | 'urgent';
+    targetVersionCode?: number;
+  }
 ): OtaPushNotificationRecord {
   const app = getOtaApp(appId);
   if (!app) {
     throw new Error('Managed app not found.');
   }
-  const title = (params.title || '').trim().slice(0, 100);
-  const body = (params.body || '').trim().slice(0, 320);
+  const title = (params.title || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 100);
+  const body = (params.body || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 320);
   if (!title || !body) {
     throw new Error('Notification title and message body are required.');
   }
@@ -1406,12 +1498,14 @@ export function enqueueAppPushNotification(
     params.actionUrl && /^https?:\/\//i.test(params.actionUrl.trim())
       ? params.actionUrl.trim().slice(0, 300)
       : undefined;
+  const priority: 'normal' | 'urgent' = params.priority === 'urgent' ? 'urgent' : 'normal';
 
   const record: OtaPushNotificationRecord = {
     id: `ntf_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
     title,
     body,
     actionUrl,
+    priority,
     targetVersionCode: params.targetVersionCode,
     createdAt: new Date().toISOString(),
     deliveredCount: 0,
@@ -1424,10 +1518,39 @@ export function enqueueAppPushNotification(
   appendEvent(app, {
     type: 'push_sent',
     versionName: app.currentVersionName,
-    detail: `Push Notification broadcast: "${title}"`,
+    detail: `${priority === 'urgent' ? '[URGENT] ' : ''}Push Notification broadcast: "${title}"`,
   });
   writeIndexNow();
   return record;
+}
+
+export function broadcastPushNotificationToApps(params: {
+  appIds?: string[];
+  title: string;
+  body: string;
+  actionUrl?: string;
+  priority?: 'normal' | 'urgent';
+}): Array<{ appId: string; appName: string; notification: OtaPushNotificationRecord }> {
+  const allApps = listOtaApps();
+  const filterSet =
+    Array.isArray(params.appIds) && params.appIds.length > 0 ? new Set(params.appIds) : null;
+  const targets = filterSet ? allApps.filter((a) => filterSet.has(a.appId)) : allApps;
+  if (targets.length === 0) {
+    throw new Error('No managed apps matched for Push Notification broadcast.');
+  }
+
+  const results: Array<{ appId: string; appName: string; notification: OtaPushNotificationRecord }> =
+    [];
+  for (const app of targets) {
+    const notification = enqueueAppPushNotification(app.appId, {
+      title: params.title,
+      body: params.body,
+      actionUrl: params.actionUrl,
+      priority: params.priority,
+    });
+    results.push({ appId: app.appId, appName: app.appName, notification });
+  }
+  return results;
 }
 
 export function getAppPendingNotifications(appId: string): OtaPushNotificationRecord[] {
@@ -1619,7 +1742,9 @@ export function getGlobalOtaOverview() {
     totalDownloads += app.totalDownloads;
     const devs = Object.values(app.devices);
     totalDevices += devs.length;
-    totalErrors += app.events.filter((e) => e.type === 'runtime_error').length;
+    totalErrors += app.events.filter(
+      (e) => e.type === 'runtime_error' || e.type === 'update_failed'
+    ).length;
     for (const d of devs) {
       if (nowMs - new Date(d.lastSeenAt).getTime() <= 24 * 60 * 60 * 1000) {
         active24h += 1;

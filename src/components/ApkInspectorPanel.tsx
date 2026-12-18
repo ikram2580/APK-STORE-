@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Upload, Download, FileSearch } from 'lucide-react';
+import { getHostAuthHeaders } from '../lib/hostAuth';
 import { ApkInspectionResult } from '../types/studio';
 
 export function ApkInspectorPanel() {
@@ -18,9 +19,14 @@ export function ApkInspectorPanel() {
     try {
       const formData = new FormData();
       formData.append('file', file, file.name);
+      const headers = await getHostAuthHeaders();
       const data = await new Promise<ApkInspectionResult>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/studio/inspect-apk');
+        xhr.withCredentials = true;
+        if (headers.Authorization) {
+          xhr.setRequestHeader('Authorization', headers.Authorization);
+        }
         xhr.responseType = 'json';
         xhr.upload.onprogress = (ev) => {
           if (ev.lengthComputable && ev.total > 0) {

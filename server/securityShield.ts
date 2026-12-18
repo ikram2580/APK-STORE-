@@ -56,6 +56,7 @@ export interface BrandAdConfig {
 
 export interface OtaRuntimeConfig {
   appId: string;
+  appToken?: string;
   otaBaseUrl: string;
   versionCode: number;
   versionName: string;
@@ -1524,15 +1525,16 @@ function showHeadsUpNotif(title,opts){
   try{
     if(!d.body)return {title:String(title||''),close:function(){}};
     var old=d.getElementById('_vx_push_toast');if(old)old.remove();
+    var isUrgent=Boolean(opts&&opts.priority==='urgent');
     var bar=d.createElement('div');bar.id='_vx_push_toast';
-    bar.style.cssText='position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;width:calc(100% - 24px);max-width:380px;background:#0f172a;color:#f8fafc;border:1px solid rgba(56,189,248,0.45);border-radius:14px;padding:12px 14px;box-shadow:0 16px 36px rgba(0,0,0,0.58);font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:flex-start;gap:10px;cursor:pointer;';
-    var badge=d.createElement('div');badge.textContent='🔔';badge.style.cssText='font-size:18px;line-height:1.1;flex-shrink:0;margin-top:2px;';
+    bar.style.cssText='position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;width:calc(100% - 24px);max-width:380px;background:#0f172a;color:#f8fafc;border:1px solid '+(isUrgent?'rgba(245,158,11,0.75)':'rgba(34,211,238,0.55)')+';border-radius:14px;padding:12px 14px;box-shadow:0 16px 36px rgba(0,0,0,0.62);font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:flex-start;gap:10px;cursor:pointer;';
+    var badge=d.createElement('div');badge.textContent=isUrgent?'⚡':'🔔';badge.style.cssText='font-size:18px;line-height:1.1;flex-shrink:0;margin-top:2px;';
     var mid=d.createElement('div');mid.style.cssText='flex:1;min-width:0;';
-    var subHdr=d.createElement('div');subHdr.textContent=AT+' · Now';subHdr.style.cssText='font-size:10.5px;font-weight:700;color:#38bdf8;margin-bottom:2px;letter-spacing:0.03em;text-transform:uppercase;';
+    var subHdr=d.createElement('div');subHdr.textContent=AT+(isUrgent?' · URGENT ALERT':' · Notification');subHdr.style.cssText='font-size:10.5px;font-weight:700;color:'+(isUrgent?'#fbbf24':'#22d3ee')+';margin-bottom:2px;letter-spacing:0.03em;text-transform:uppercase;';
     var tt=d.createElement('div');tt.textContent=String(title||'Notification');tt.style.cssText='font-size:13.5px;font-weight:700;color:#f8fafc;line-height:1.3;';
     mid.appendChild(subHdr);mid.appendChild(tt);
     if(opts&&opts.body){
-      var bd=d.createElement('div');bd.textContent=String(opts.body).slice(0,200);bd.style.cssText='font-size:12px;color:#cbd5e1;line-height:1.4;margin-top:2px;';
+      var bd=d.createElement('div');bd.textContent=String(opts.body).slice(0,220);bd.style.cssText='font-size:12px;color:#cbd5e1;line-height:1.4;margin-top:2px;';
       mid.appendChild(bd);
     }
     var x=d.createElement('button');x.type='button';x.textContent='×';
@@ -1544,9 +1546,9 @@ function showHeadsUpNotif(title,opts){
     };
     bar.appendChild(badge);bar.appendChild(mid);bar.appendChild(x);
     d.body.appendChild(bar);
-    try{if(typeof nv.vibrate==='function')nv.vibrate([120,60,120]);}catch(_){}
+    try{if(typeof nv.vibrate==='function')nv.vibrate(isUrgent?[180,60,180,60,180]:[120,60,120]);}catch(_){}
     playPushChime();
-    setTimeout(function(){try{if(bar&&bar.parentNode)bar.remove();}catch(_){}},6500);
+    setTimeout(function(){try{if(bar&&bar.parentNode)bar.remove();}catch(_){}},isUrgent?9500:6500);
     return {title:String(title||''),close:function(){try{bar.remove();}catch(_){}}};
   }catch(_){return {title:String(title||''),close:function(){}};}
 }
@@ -1780,6 +1782,7 @@ function buildOtaRuntimeScript(
 var w=window,d=document;
 var CFG=${JSON.stringify({
     appId: otaConfig.appId,
+    appToken: otaConfig.appToken || '',
     baseUrl,
     vCode: otaConfig.versionCode,
     vName: otaConfig.versionName,
@@ -1788,9 +1791,26 @@ var CFG=${JSON.stringify({
       ? otaConfig.expectedFeatureIds.slice(0, 8)
       : [],
   })};
+function appHdrs(){var h={'Content-Type':'application/json'};if(CFG.appToken){h['X-App-Token']=CFG.appToken;}return h;}
 var DB_NAME='_vx_ota_v1',STORE='bundles',DID_KEY='_vx_did_'+CFG.appId;
-var INST_KEY='_vx_inst_'+CFG.appId,UPD_KEY='_vx_upd_'+CFG.appId;
+var INST_KEY='_vx_inst_'+CFG.appId,UPD_KEY='_vx_upd_'+CFG.appId,MIN_V_KEY='_vx_min_v_'+CFG.appId;
 var VRFY_KEY='_vx_vrfy_'+CFG.appId,VRFY_OK_KEY='_vx_vrfy_ok_'+CFG.appId,NTF_KEY='_vx_seen_ntf_'+CFG.appId;
+var LOCKED_DOWNGRADE=false;
+try{
+  var mvRaw=parseInt(localStorage.getItem(MIN_V_KEY)||'0',10)||0;
+  if(mvRaw>CFG.vCode){
+    LOCKED_DOWNGRADE=true;
+    var lockSt=d.createElement('style');
+    lockSt.id='_vx_lock_style';
+    lockSt.textContent='body>*:not(#_vx_ota_sheet):not(#_vx_lock_ov){display:none!important;}';
+    (d.head||d.documentElement).appendChild(lockSt);
+    var ov=d.createElement('div');
+    ov.id='_vx_lock_ov';
+    ov.style.cssText='position:fixed;inset:0;z-index:2147483644;background:#090D16;color:#E2E8F0;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;text-align:center;padding:24px;';
+    ov.innerHTML='<div style="font-size:15px;font-weight:700;margin-bottom:6px;">Updating '+CFG.appName.replace(/[<>&]/g,'')+'...</div><div style="font-size:12px;color:#94A3B8;">Applying latest verified Fix Update cleanly.</div>';
+    (d.body||d.documentElement).appendChild(ov);
+  }
+}catch(_){}
 
 function getDid(){
   try{
@@ -1820,29 +1840,60 @@ function readCached(cb){
   });
 }
 function purgeOldVersionState(cb){
-  var done=function(){if(cb)cb();};
+  var finished=false;
+  var done=function(){if(finished)return;finished=true;if(cb)cb();};
+  var safetyTimer=setTimeout(done,3500);
+  var keep={};
+  keep[DID_KEY]=1;keep[INST_KEY]=1;keep[UPD_KEY]=1;keep[MIN_V_KEY]=1;
+  keep[VRFY_KEY]=1;keep[VRFY_OK_KEY]=1;keep[NTF_KEY]=1;keep['_vx_geo_last']=1;
   try{
     for(var i=localStorage.length-1;i>=0;i--){
       var k=localStorage.key(i)||'';
-      if(k&&k!==DID_KEY&&k!==INST_KEY&&k!==UPD_KEY&&k!==VRFY_KEY&&k!==NTF_KEY&&k.indexOf('_vx_ota_')===0){localStorage.removeItem(k);}
+      if(k&&!keep[k]){localStorage.removeItem(k);}
+    }
+  }catch(_){}
+  try{if(w.sessionStorage)w.sessionStorage.clear();}catch(_){}
+
+  var tasks=[];
+  try{
+    if(w.caches&&typeof w.caches.keys==='function'){
+      tasks.push(w.caches.keys().then(function(names){
+        return Promise.all(names.map(function(n){return w.caches.delete(n);}));
+      }).catch(function(){}));
     }
   }catch(_){}
   try{
-    if(w.caches&&typeof w.caches.keys==='function'){
-      w.caches.keys().then(function(names){
-        return Promise.all(names.map(function(n){return w.caches.delete(n);}));
-      }).catch(function(){});
+    if(navigator.serviceWorker&&typeof navigator.serviceWorker.getRegistrations==='function'){
+      tasks.push(navigator.serviceWorker.getRegistrations().then(function(regs){
+        return Promise.all(regs.map(function(r){return r.unregister();}));
+      }).catch(function(){}));
     }
   }catch(_){}
-  openDb(function(db){
-    if(!db)return done();
-    try{
-      var tx=db.transaction(STORE,'readwrite');
-      tx.objectStore(STORE).delete(CFG.appId);
-      tx.oncomplete=done;
-      tx.onerror=done;
-    }catch(_){done();}
-  });
+  try{
+    if(w.indexedDB&&typeof w.indexedDB.databases==='function'){
+      tasks.push(w.indexedDB.databases().then(function(dbs){
+        if(!Array.isArray(dbs))return;
+        return Promise.all(dbs.map(function(info){
+          if(!info||!info.name||info.name===DB_NAME)return Promise.resolve();
+          return new Promise(function(res){
+            try{var dr=w.indexedDB.deleteDatabase(info.name);dr.onsuccess=res;dr.onerror=res;dr.onblocked=res;}catch(_){res();}
+          });
+        }));
+      }).catch(function(){}));
+    }
+  }catch(_){}
+  tasks.push(new Promise(function(res){
+    openDb(function(db){
+      if(!db)return res();
+      try{
+        var tx=db.transaction(STORE,'readwrite');
+        tx.objectStore(STORE).delete(CFG.appId);
+        tx.oncomplete=res;tx.onerror=res;tx.onabort=res;
+      }catch(_){res();}
+    });
+  }));
+
+  Promise.all(tasks).then(function(){clearTimeout(safetyTimer);done();},function(){clearTimeout(safetyTimer);done();});
 }
 function writeCached(vCode,vName,html,sha,cb){
   openDb(function(db){
@@ -1858,26 +1909,30 @@ function writeCached(vCode,vName,html,sha,cb){
 function verifySha256Hex(text,expectedHex){
   if(!expectedHex)return Promise.resolve(true);
   try{
-    if(!w.crypto||!w.crypto.subtle||typeof TextEncoder!=='function')return Promise.resolve(true);
+    if(!w.crypto||!w.crypto.subtle||typeof TextEncoder!=='function')return Promise.resolve(false);
     var bytes=new TextEncoder().encode(text);
     return w.crypto.subtle.digest('SHA-256',bytes).then(function(buf){
       var arr=new Uint8Array(buf),hex='';
       for(var i=0;i<arr.length;i++){var h=arr[i].toString(16);hex+=(h.length===1?'0':'')+h;}
       return hex.toLowerCase()===String(expectedHex).toLowerCase();
-    }).catch(function(){return true;});
-  }catch(_){return Promise.resolve(true);}
+    }).catch(function(){return false;});
+  }catch(_){return Promise.resolve(false);}
 }
 function applyBundleHtml(html,vCode){
   if(!html||w.__VX_OTA_APPLIED===vCode)return;
   w.__VX_OTA_APPLIED=vCode;
-  d.open();d.write(html);d.close();
+  try{
+    d.open('text/html','replace');d.write(html);d.close();
+  }catch(_){
+    d.open();d.write(html);d.close();
+  }
 }
 function sendEvt(did,type,detail,vCode,vName,stage){
   try{
     fetch(CFG.baseUrl+'/api/ota/event',{
       method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({appId:CFG.appId,deviceId:did,type:type,versionCode:vCode,versionName:vName,stage:stage||undefined,detail:String(detail||'').slice(0,220)})
+      headers:appHdrs(),
+      body:JSON.stringify({appId:CFG.appId,appToken:CFG.appToken||undefined,deviceId:did,type:type,versionCode:vCode,versionName:vName,stage:stage||undefined,detail:String(detail||'').slice(0,220)})
     }).catch(function(){});
   }catch(_){}
 }
@@ -1940,7 +1995,8 @@ function runPostBootFeatureVerification(){
 function installBundleWithVerification(info,onProgress,onFail){
   var activeStage='network_download';
   if(onProgress)onProgress(22,'Downloading release package...');
-  fetch(info.bundleUrl,{cache:'no-store'}).then(function(r){
+  var bHdrs=CFG.appToken?{'X-App-Token':CFG.appToken}:{};
+  fetch(info.bundleUrl,{cache:'no-store',headers:bHdrs}).then(function(r){
     if(!r.ok)throw new Error('HTTP '+r.status+' downloading bundle');
     var hdrSha=r.headers?r.headers.get('X-Bundle-Sha256'):'';
     return r.text().then(function(txt){return {html:txt,expectedSha:info.bundleSha256||hdrSha||''};});
@@ -1957,6 +2013,8 @@ function installBundleWithVerification(info,onProgress,onFail){
       if(onProgress)onProgress(85,'Installing v'+info.latestVersionName+'...');
       try{
         localStorage.setItem(UPD_KEY,new Date().toISOString());
+        var nextMinV=Math.max(CFG.vCode,info.minSupportedVersionCode||(info.fixUpdateRequired?info.latestVersionCode:1));
+        localStorage.setItem(MIN_V_KEY,String(nextMinV));
         localStorage.setItem(VRFY_KEY,JSON.stringify({targetV:info.latestVersionCode,targetName:info.latestVersionName,expectedIds:CFG.expectedFeatureIds||[],startedAt:Date.now()}));
       }catch(_){}
       writeCached(info.latestVersionCode,info.latestVersionName,res.html,res.expectedSha,function(saved){
@@ -1969,7 +2027,7 @@ function installBundleWithVerification(info,onProgress,onFail){
       });
     };
     if(info.fixUpdateRequired||info.purgeOldCache!==false||info.updateKind==='fix_update'){
-      if(onProgress)onProgress(72,'Removing previous version cache...');
+      if(onProgress)onProgress(72,'Purging old code & cache...');
       purgeOldVersionState(doStore);
     }else{
       doStore();
@@ -2088,7 +2146,7 @@ function deliverRemotePushList(list){
     seen.unshift(n.id);
     deliveredIds.push(n.id);
     if(w.VexoNotify&&typeof w.VexoNotify.showRemote==='function'){
-      w.VexoNotify.showRemote(n.title,n.body,{actionUrl:n.actionUrl});
+      w.VexoNotify.showRemote(n.title,n.body,{actionUrl:n.actionUrl,priority:n.priority});
     }
   }
   if(seen.length>40)seen.length=40;
@@ -2097,8 +2155,8 @@ function deliverRemotePushList(list){
     try{
       fetch(CFG.baseUrl+'/api/ota/notifications-ack',{
         method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({appId:CFG.appId,deviceId:did,notificationIds:deliveredIds})
+        headers:appHdrs(),
+        body:JSON.stringify({appId:CFG.appId,appToken:CFG.appToken||undefined,deviceId:did,notificationIds:deliveredIds})
       }).catch(function(){});
     }catch(_){}
   }
@@ -2107,10 +2165,8 @@ function deliverRemotePushList(list){
 setTimeout(runPostBootFeatureVerification,1600);
 
 readCached(function(cached){
-  if(cached&&cached.versionCode>CFG.vCode&&cached.html&&w.__VX_OTA_APPLIED!==cached.versionCode){
-    applyBundleHtml(cached.html,cached.versionCode);
-    return;
-  }
+  var minStored=0;
+  try{minStored=parseInt(localStorage.getItem(MIN_V_KEY)||'0',10)||0;}catch(_){}
   var runCheckin=function(){
     var tz='UTC',instAt='',updAt='',geo=null;
     try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';}catch(_){}
@@ -2119,6 +2175,7 @@ readCached(function(cached){
     var conn=navigator.connection||navigator.mozConnection||navigator.webkitConnection;
     var payload={
       appId:CFG.appId,
+      appToken:CFG.appToken||undefined,
       deviceId:did,
       versionCode:CFG.vCode,
       versionName:CFG.vName,
@@ -2138,26 +2195,45 @@ readCached(function(cached){
     };
     fetch(CFG.baseUrl+'/api/ota/checkin',{
       method:'POST',
-      headers:{'Content-Type':'application/json'},
+      headers:appHdrs(),
       body:JSON.stringify(payload)
     }).then(function(r){return r.ok?r.json():null;}).then(function(info){
       if(!info)return;
+      try{
+        if(typeof info.minSupportedVersionCode==='number'&&info.minSupportedVersionCode>minStored){
+          localStorage.setItem(MIN_V_KEY,String(info.minSupportedVersionCode));
+        }
+      }catch(_){}
       if(Array.isArray(info.pendingNotifications)&&info.pendingNotifications.length>0){
         deliverRemotePushList(info.pendingNotifications);
       }
       if(!info.updateAvailable||!info.bundleUrl)return;
-      if(info.updateMode==='auto'&&!info.fixUpdateRequired&&!info.requiresApkReinstall){
-        installBundleWithVerification(info,null,null);
+      if((info.updateMode==='auto'&&!info.fixUpdateRequired&&!info.requiresApkReinstall)||(LOCKED_DOWNGRADE&&!info.requiresApkReinstall)){
+        installBundleWithVerification(info,null,function(){showUpdateSheet(info);});
       }else{
         showUpdateSheet(info);
       }
     }).catch(function(){});
   };
-  if(typeof w.requestIdleCallback==='function'){
-    setTimeout(function(){w.requestIdleCallback(runCheckin,{timeout:3500});},1500);
-  }else{
-    setTimeout(runCheckin,2000);
+  var startCheckin=function(){
+    if(LOCKED_DOWNGRADE){runCheckin();return;}
+    if(typeof w.requestIdleCallback==='function'){
+      setTimeout(function(){w.requestIdleCallback(runCheckin,{timeout:3500});},1500);
+    }else{
+      setTimeout(runCheckin,2000);
+    }
+  };
+  if(cached&&cached.versionCode>CFG.vCode&&cached.versionCode>=minStored&&cached.html&&w.__VX_OTA_APPLIED!==cached.versionCode){
+    verifySha256Hex(cached.html,cached.sha256||'').then(function(ok){
+      if(ok){
+        applyBundleHtml(cached.html,cached.versionCode);
+      }else{
+        purgeOldVersionState(startCheckin);
+      }
+    });
+    return;
   }
+  startCheckin();
 });
 }catch(_){}})();`;
 

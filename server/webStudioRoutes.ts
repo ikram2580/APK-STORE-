@@ -57,6 +57,11 @@ import {
   OtaUpdateMode,
   saveStudioSelfApkBinary,
 } from './otaStore.ts';
+import {
+  createRateLimitMiddleware,
+  deriveAppClientToken,
+  recordUnauthorizedBlocked,
+} from './serverHardening.ts';
 import { getDefaultEnabledTechModuleIds } from './techModules.ts';
 import {
   buildGitHubPagesZip,
@@ -536,12 +541,19 @@ export function createWebStudioRouter(): express.Router {
   router.use(trustedStudioCorsMiddleware);
   router.use(express.json({ limit: '512mb' }));
 
+  const pairingLimiter = createRateLimitMiddleware({
+    name: 'pairing_exchange',
+    windowMs: 60_000,
+    maxRequests: 10,
+  });
+
   router.get('/host-auth/status', async (req, res) => {
     const verified = await verifyHostBearerToken(req.header('authorization'));
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       authenticated: Boolean(verified),
       email: verified ? verified.email : null,
+      lockEnforced: true,
       activePrivateMobileSessions: verified ? getActiveHostSessionCount() : 0,
     });
   });
@@ -549,6 +561,7 @@ export function createWebStudioRouter(): express.Router {
   router.post('/host-auth/pairing-code', async (req, res) => {
     const verified = await verifyHostBearerToken(req.header('authorization'));
     if (!verified) {
+      recordUnauthorizedBlocked();
       res.status(401).json({
         error: `Sign in with your Host Google account (${HOST_EMAIL}) to link the mobile app.`,
       });
@@ -565,10 +578,11 @@ export function createWebStudioRouter(): express.Router {
     });
   });
 
-  router.post('/host-auth/exchange-code', (req, res) => {
+  router.post('/host-auth/exchange-code', pairingLimiter, (req, res) => {
     const body = (req.body || {}) as { code?: string };
     const exchanged = redeemHostPairingCode(typeof body.code === 'string' ? body.code : '');
     if (!exchanged) {
+      recordUnauthorizedBlocked();
       res.status(400).json({ error: 'Invalid or expired 6-digit pairing code.' });
       return;
     }
@@ -584,12 +598,28 @@ export function createWebStudioRouter(): express.Router {
   router.post('/host-auth/revoke-all', async (req, res) => {
     const verified = await verifyHostBearerToken(req.header('authorization'));
     if (!verified) {
+      recordUnauthorizedBlocked();
       res.status(401).json({ error: 'Unauthorized host token.' });
       return;
     }
     const revokedCount = revokeAllHostSessions();
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, revokedCount });
+  });
+
+  // Strict Single-Gmail Exclusive Gate: every Studio build, config, inspect, and publish endpoint
+  // requires verified Host credentials (ikramxtm@gmail.com).
+  router.use(async (req, res, next) => {
+    const verified = await verifyHostBearerToken(req.header('authorization'));
+    if (!verified) {
+      recordUnauthorizedBlocked();
+      res.status(401).json({
+        error: `Exclusive Host access required (${HOST_EMAIL}). Sign in with your verified Google account.`,
+        code: 'HOST_AUTH_REQUIRED',
+      });
+      return;
+    }
+    next();
   });
 
   router.get('/config', (_req, res) => {
@@ -1342,6 +1372,7 @@ export function createWebStudioRouter(): express.Router {
         const otaConfig = otaEnabled
           ? {
               appId: otaAppId,
+              appToken: deriveAppClientToken(otaAppId),
               otaBaseUrl,
               versionCode: otaVersionCode,
               versionName: otaVersionName,

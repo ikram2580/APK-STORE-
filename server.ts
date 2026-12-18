@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import compression from 'compression';
 import express from 'express';
 import path from 'path';
@@ -7,7 +8,7 @@ import {
   exportStructuredCloudSnapshot,
   restoreFromStructuredSnapshot,
 } from './server/botStore.ts';
-import { verifyHostBearerToken } from './server/googleAuthSync.ts';
+import { HOST_EMAIL, verifyHostBearerToken } from './server/googleAuthSync.ts';
 import { trustedStudioCorsMiddleware } from './server/trustedCors.ts';
 import {
   ensureTelegramBotActive,
@@ -21,6 +22,7 @@ import { createWebStudioRouter } from './server/webStudioRoutes.ts';
 import {
   createRateLimitMiddleware,
   getServerHardeningMetrics,
+  recordUnauthorizedBlocked,
   securityHeadersMiddleware,
 } from './server/serverHardening.ts';
 import { getPublishedPreviewById } from './server/githubPreview.ts';
@@ -60,17 +62,34 @@ async function createServer() {
   app.use('/api/studio/cloud-snapshot', trustedStudioCorsMiddleware);
   app.use('/api/studio/cloud-restore', trustedStudioCorsMiddleware);
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (req, res) => {
+    const verified = await verifyHostBearerToken(req.header('authorization'));
+    if (!verified) {
+      res.json({ ok: true });
+      return;
+    }
     res.json({ ok: true, hardening: getServerHardeningMetrics() });
   });
 
-  app.get('/api/telegram/status', async (_req, res) => {
+  app.get('/api/telegram/status', async (req, res) => {
+    const decoded = await verifyHostBearerToken(req.header('authorization'));
+    if (!decoded) {
+      recordUnauthorizedBlocked();
+      res.status(401).json({ error: `Exclusive Host access required (${HOST_EMAIL}).` });
+      return;
+    }
     const status = await ensureTelegramBotActive();
     res.setHeader('Cache-Control', 'no-store');
     res.json(status);
   });
 
-  app.all('/api/telegram/activate', async (_req, res) => {
+  app.all('/api/telegram/activate', async (req, res) => {
+    const decoded = await verifyHostBearerToken(req.header('authorization'));
+    if (!decoded) {
+      recordUnauthorizedBlocked();
+      res.status(401).json({ error: `Exclusive Host access required (${HOST_EMAIL}).` });
+      return;
+    }
     res.setHeader('Cache-Control', 'no-store');
     const status = await ensureTelegramBotActive();
     res.json({ ok: true, ...status });
@@ -79,6 +98,7 @@ async function createServer() {
   app.get('/api/studio/cloud-snapshot', async (req, res) => {
     const decoded = await verifyHostBearerToken(req.header('authorization'));
     if (!decoded) {
+      recordUnauthorizedBlocked();
       res.status(401).json({ error: 'Unauthorized host token' });
       return;
     }
@@ -92,6 +112,7 @@ async function createServer() {
   app.post('/api/studio/cloud-restore', async (req, res) => {
     const decoded = await verifyHostBearerToken(req.header('authorization'));
     if (!decoded) {
+      recordUnauthorizedBlocked();
       res.status(401).json({ error: 'Unauthorized host token' });
       return;
     }
@@ -111,8 +132,11 @@ async function createServer() {
   app.post('/api/telegram/webhook', async (req, res) => {
     const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
     if (expectedSecret) {
-      const provided = req.header('X-Telegram-Bot-Api-Secret-Token');
-      if (provided !== expectedSecret) {
+      const provided = String(req.header('X-Telegram-Bot-Api-Secret-Token') || '');
+      const a = Buffer.from(expectedSecret, 'utf8');
+      const b = Buffer.from(provided, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        recordUnauthorizedBlocked();
         res.status(403).json({ error: 'Forbidden' });
         return;
       }

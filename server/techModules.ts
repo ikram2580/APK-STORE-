@@ -103,6 +103,26 @@ export const BUILTIN_TECH_MODULES: ReadonlyArray<Omit<TechModuleSpec, 'enabled' 
     requiresNativeShell: false,
   },
   {
+    id: 'atomic_code_purge',
+    name: 'Atomic Old-Code Shredder',
+    category: 'storage',
+    version: '2.5.0',
+    description: 'Purges Service Workers, Cache API, old app local/session storage, and stale IndexedDB stores on every Fix Update.',
+    builtin: true,
+    defaultEnabled: true,
+    requiresNativeShell: false,
+  },
+  {
+    id: 'strict_integrity_guard',
+    name: 'Fail-Closed SHA-256 & DOM Watchdog',
+    category: 'security',
+    version: '2.6.0',
+    description: 'Blocks unverified OTA bundles fail-closed and monitors DOM for unauthorized runtime script injection.',
+    builtin: true,
+    defaultEnabled: true,
+    requiresNativeShell: false,
+  },
+  {
     id: 'biometric_passkey_bridge',
     name: 'Biometric & Passkey Bridge',
     category: 'security',
@@ -367,6 +387,27 @@ export function buildTechModulesRuntimeCode(
         `var u=a.getAttribute('href')||'';` +
         `if(/^(?:tg|whatsapp|intent|mailto|tel):/i.test(u)){a.setAttribute('rel','noopener noreferrer');}` +
         `},false);` +
+        `}catch(_){}`
+    );
+  }
+
+  if (activeSet.has('atomic_code_purge')) {
+    chunks.push(`w.__VX_ATOMIC_PURGE__=true;`);
+  }
+
+  if (activeSet.has('strict_integrity_guard')) {
+    chunks.push(
+      `try{` +
+        `w.__VX_STRICT_SHA__=true;` +
+        `if(typeof w.MutationObserver==='function'&&d.documentElement){` +
+        `var mo=new w.MutationObserver(function(muts){` +
+        `for(var i=0;i<muts.length;i++){var nodes=muts[i].addedNodes;` +
+        `for(var j=0;j<nodes.length;j++){var n=nodes[j];` +
+        `if(n&&n.nodeName==='SCRIPT'){var s=n.getAttribute&&n.getAttribute('src')||'';` +
+        `if(s&&!/^(?:https?:\\/\\/|blob:|data:)/i.test(s)){try{n.remove();}catch(_){}}` +
+        `}}}});` +
+        `mo.observe(d.documentElement,{childList:true,subtree:true});` +
+        `}` +
         `}catch(_){}`
     );
   }

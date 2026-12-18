@@ -1,3 +1,5 @@
+import { getHostAuthHeaders } from './hostAuth';
+
 export interface VerifiedApkDownloadResult {
   blobUrl: string;
   sizeBytes: number;
@@ -157,9 +159,27 @@ export async function downloadVerifiedApk(
     };
   }
 
+  let authHeaders: Record<string, string> = {};
+  try {
+    const resolved = new URL(url, typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1');
+    const isSameOriginApi =
+      typeof window !== 'undefined' &&
+      resolved.origin === window.location.origin &&
+      resolved.pathname.startsWith('/api/');
+    const isStudioRoute =
+      resolved.pathname.startsWith('/api/studio/') ||
+      resolved.pathname.startsWith('/api/ota/studio-');
+    if (isSameOriginApi || isStudioRoute) {
+      authHeaders = await getHostAuthHeaders();
+    }
+  } catch {
+    // ignore URL parse error
+  }
+
   const resp = await fetch(url, {
     method: 'GET',
     credentials: 'include',
+    headers: authHeaders,
     cache: 'no-store',
   });
   const ct = resp.headers.get('content-type') || '';

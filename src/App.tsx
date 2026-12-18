@@ -17,6 +17,7 @@ import {
   KeyRound,
   LayoutGrid,
   Link2,
+  Lock,
   LogIn,
   LogOut,
   MapPin,
@@ -44,6 +45,7 @@ import {
 import { onAuthStateChanged, User } from 'firebase/auth';
 import vexoBrandLogo from './assets/images/vexo_brand_logo_1796826151853.jpg';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { HostAuthGate } from './components/console/ConsoleShared';
 import { LivePublishPanel } from './components/LivePublishPanel';
 import { PhonePreviewSimulator } from './components/PhonePreviewSimulator';
 import { WorkspaceHeader } from './components/WorkspaceHeader';
@@ -486,9 +488,12 @@ export function App() {
 
   const activateTelegramBot = useCallback(async (quiet = true) => {
     try {
+      const authHdrs = await getHostAuthHeaders();
+      if (!authHdrs.Authorization) return;
       const resp = await fetch('/api/telegram/activate', {
         method: 'POST',
         credentials: 'include',
+        headers: authHdrs,
         cache: 'no-store',
       });
       const ct = (resp.headers.get('content-type') || '').toLowerCase();
@@ -584,21 +589,29 @@ export function App() {
     } catch {
       // ignore corrupted draft
     }
+  }, []);
 
+  useEffect(() => {
+    if (!isHost) return;
+    let cancelled = false;
     void (async () => {
       try {
         const runtime = getMobileAppRuntime();
         if (runtime?.botUsername) {
           setTelegramBotUsername(runtime.botUsername);
         }
+        const authHdrs = await getHostAuthHeaders();
+        if (!authHdrs.Authorization || cancelled) return;
         const [cfgResp, botResp] = await Promise.all([
-          fetch('/api/studio/config', { credentials: 'include' }),
+          fetch('/api/studio/config', { credentials: 'include', headers: authHdrs }),
           fetch('/api/telegram/activate', {
             method: 'POST',
             credentials: 'include',
+            headers: authHdrs,
             cache: 'no-store',
           }),
         ]);
+        if (cancelled) return;
         const cfgCt = (cfgResp.headers.get('content-type') || '').toLowerCase();
         if (cfgResp.ok && cfgCt.includes('application/json')) {
           const cfg = await cfgResp.json();
@@ -642,10 +655,11 @@ export function App() {
       }
     }, 240_000);
     return () => {
+      cancelled = true;
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(keepAliveTimer);
     };
-  }, [activateTelegramBot]);
+  }, [isHost, isStandaloneMobile, activateTelegramBot]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -710,11 +724,15 @@ export function App() {
   }, []);
 
   const uploadBinaryAnalyze = useCallback(
-    (formData: FormData, fallbackBase64 = '') =>
-      new Promise<void>((resolve, reject) => {
+    async (formData: FormData, fallbackBase64 = '') => {
+      const authHdrs = await getHostAuthHeaders();
+      return new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/studio/analyze');
         xhr.withCredentials = true;
+        if (authHdrs.Authorization) {
+          xhr.setRequestHeader('Authorization', authHdrs.Authorization);
+        }
         xhr.responseType = 'json';
 
         xhr.upload.onprogress = (ev) => {
@@ -754,7 +772,8 @@ export function App() {
 
         xhr.onerror = () => reject(new Error('Network error while uploading project files.'));
         xhr.send(formData);
-      }),
+      });
+    },
     [applyAnalyzeResponse]
   );
 
@@ -839,10 +858,11 @@ export function App() {
     setStatusNotice(null);
     setAnalyzingSource(true);
     try {
+      const authHdrs = await getHostAuthHeaders();
       const resp = await fetch('/api/studio/probe-website', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ url: trimmed, appName }),
       });
       const data = await resp.json().catch(() => ({}));
@@ -923,10 +943,11 @@ export function App() {
     setStatusNotice(null);
     setGeneratingLogo(true);
     try {
+      const authHdrs = await getHostAuthHeaders();
       const resp = await fetch('/api/studio/generate-logo', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           appName: appName.trim() || 'Mobile App',
           filename: project?.filename || 'index.html',
@@ -985,10 +1006,11 @@ export function App() {
     setUploadingAdLogo(true);
     try {
       const buf = await file.arrayBuffer();
+      const authHdrs = await getHostAuthHeaders();
       const resp = await fetch('/api/studio/compress-ad-logo', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ imageBase64: arrayBufferToBase64(buf) }),
       });
       const data = await resp.json();
@@ -1005,12 +1027,15 @@ export function App() {
   };
 
   const handleRefreshRenderedCards = useCallback(async () => {
+    if (!isHost) return;
     setRenderingCards(true);
     try {
+      const authHdrs = await getHostAuthHeaders();
+      if (!authHdrs.Authorization) return;
       const resp = await fetch('/api/studio/render-previews', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           appName: appName.trim() || 'Mobile App',
           iconBase64: iconBase64 || undefined,
@@ -1031,7 +1056,7 @@ export function App() {
     } finally {
       setRenderingCards(false);
     }
-  }, [appName, iconBase64, project, adSettings]);
+  }, [isHost, appName, iconBase64, project, adSettings]);
 
   const [copiedApkLink, setCopiedApkLink] = useState(false);
 
@@ -1087,11 +1112,12 @@ export function App() {
         ? window.location.origin
         : getConfiguredStudioOrigin();
 
+      const authHdrs = await getHostAuthHeaders();
       const buildViaBinary = async () =>
         fetch('/api/studio/build-apk', {
           method: 'POST',
           credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHdrs },
           body: JSON.stringify({
             appName: appName.trim(),
             filename: targetFilename,
@@ -1127,6 +1153,7 @@ export function App() {
           resp = await fetch('/api/studio/build-apk', {
             method: 'POST',
             credentials: 'include',
+            headers: authHdrs,
             body: fd,
           });
         } else {
@@ -1137,6 +1164,7 @@ export function App() {
           const reAnalyze = await fetch('/api/studio/analyze', {
             method: 'POST',
             credentials: 'include',
+            headers: authHdrs,
             body: reBundleFd,
           });
           if (reAnalyze.ok) {
@@ -1146,7 +1174,7 @@ export function App() {
               resp = await fetch('/api/studio/build-apk', {
                 method: 'POST',
                 credentials: 'include',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...authHdrs },
                 body: JSON.stringify({
                   appName: appName.trim(),
                   filename: project.filename,
@@ -1646,10 +1674,11 @@ export function App() {
     setStatusNotice(null);
     setPublishingPreview(true);
     try {
+      const authHdrs = await getHostAuthHeaders();
       const resp = await fetch('/api/studio/publish-preview', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           appName: appName.trim() || 'Vexo Live Preview',
           sourceFilename: project?.filename || 'index.html',
@@ -1689,10 +1718,11 @@ export function App() {
     setErrorBanner(null);
     setStatusNotice(null);
     try {
+      const authHdrs = await getHostAuthHeaders();
       const resp = await fetch('/api/studio/github-pages-zip', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           appName: appName.trim() || 'Vexo App',
           html,
@@ -1723,18 +1753,20 @@ export function App() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-[#0B111E] text-slate-100 flex flex-col">
+      <div className="min-h-screen bg-[#070B12] text-slate-100 flex flex-col">
         {/* Clean 3-Zone Top Bar (Desktop Links + Compact Mobile Header) */}
-        <header className="sticky top-0 z-40 border-b border-slate-800/90 bg-[#0B111E] lg:bg-[#0B111E]/95 lg:backdrop-blur-md">
+        <header className="sticky top-0 z-40 border-b border-slate-800/90 bg-[#070B12] lg:bg-[#070B12]/95 lg:backdrop-blur-md">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 h-13 lg:h-16 flex items-center justify-between gap-4 sm:gap-8">
             {/* Zone 1: Brand Wordmark */}
             <button
               type="button"
-              onClick={() => setActiveTab('builder')}
+              onClick={() => {
+                if (isHost) setActiveTab('builder');
+              }}
               className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               {brandLogoFailed ? (
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#0EA5E9] to-[#1E293B] border border-sky-400/40 text-sky-100 flex items-center justify-center">
+                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#22D3EE] to-[#0F172A] border border-cyan-400/40 text-cyan-100 flex items-center justify-center">
                   <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M4 5l8 14L20 5" />
                   </svg>
@@ -1753,79 +1785,126 @@ export function App() {
               </span>
             </button>
 
-            {/* Zone 2: Desktop Navigation Links */}
-            <nav className="hidden lg:flex items-center gap-1.5">
-              {(
-                [
-                  ['builder', 'APK Builder', Hammer],
-                  ['editor', 'Code & Publish', Code2],
-                  ['virtual', 'Virtual Phone', Smartphone],
-                  ['console', 'Play Console', Server],
-                  ['tools', 'Tools', Wrench],
-                ] as const
-              ).map(([tabId, label, NavIcon]) => (
-                <button
-                  key={tabId}
-                  type="button"
-                  onClick={() => setActiveTab(tabId)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeTab === tabId
-                      ? 'bg-sky-500/15 text-sky-200 border border-sky-500/40'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 border border-transparent'
-                  }`}
-                >
-                  <NavIcon className={`w-3.5 h-3.5 ${activeTab === tabId ? 'text-sky-300' : 'text-slate-400'}`} />
-                  {label}
-                </button>
-              ))}
-            </nav>
+            {/* Zone 2: Desktop Navigation Links (Strictly Host-Locked) */}
+            {isHost && (
+              <nav className="hidden lg:flex items-center gap-1.5">
+                {(
+                  [
+                    ['builder', 'APK Builder', Hammer],
+                    ['editor', 'Code & Publish', Code2],
+                    ['virtual', 'Virtual Phone', Smartphone],
+                    ['console', 'Play Console', Server],
+                    ['tools', 'Tools', Wrench],
+                  ] as const
+                ).map(([tabId, label, NavIcon]) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setActiveTab(tabId)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === tabId
+                        ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-400/45'
+                        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 border border-transparent'
+                    }`}
+                  >
+                    <NavIcon className={`w-3.5 h-3.5 ${activeTab === tabId ? 'text-cyan-300' : 'text-slate-400'}`} />
+                    {label}
+                  </button>
+                ))}
+              </nav>
+            )}
 
-            {/* Zone 3: Quick Telegram Bot & Primary Build Action */}
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('tools');
-                  setToolsSubTab('telegram');
-                }}
-                title="Open Telegram Bot & Studio APK"
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#111827] text-slate-200 hover:border-sky-500/60 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Radio
-                  className={`w-3.5 h-3.5 ${
-                    botRuntime?.active ? 'text-emerald-400' : 'text-amber-400'
-                  }`}
-                />
-                <Send className="w-3.5 h-3.5 text-sky-400" />
-                <span className="hidden sm:inline">Telegram Bot</span>
-                <span className="sm:hidden">Bot</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (project || websiteUrlInput.trim()) {
-                    void handleBuildApk();
-                  } else {
-                    setActiveTab('builder');
-                    setBuilderSection('source');
-                    setErrorBanner(
-                      'Upload an .html/.zip file, enter a Website URL, or tap "Try Sample App" first to build an APK.'
-                    );
-                  }
-                }}
-                disabled={buildingApk}
-                className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] text-[#04101E] shadow-md shadow-sky-500/20 hover:brightness-110 transition-all disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                {buildingApk ? 'Building…' : 'Build APK'}
-              </button>
-            </div>
+            {/* Zone 3: Quick Telegram Bot & Primary Build Action (or Exclusive Owner Lock Status) */}
+            {isHost ? (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('tools');
+                    setToolsSubTab('telegram');
+                  }}
+                  title="Open Telegram Bot & Studio APK"
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border border-slate-700/90 bg-[#0F1623] text-slate-200 hover:border-cyan-500/60 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Radio
+                    className={`w-3.5 h-3.5 ${
+                      botRuntime?.active ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                  />
+                  <Send className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="hidden sm:inline">Telegram Bot</span>
+                  <span className="sm:hidden">Bot</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (project || websiteUrlInput.trim()) {
+                      void handleBuildApk();
+                    } else {
+                      setActiveTab('builder');
+                      setBuilderSection('source');
+                      setErrorBanner(
+                        'Upload an .html/.zip file, enter a Website URL, or tap "Try Sample App" first to build an APK.'
+                      );
+                    }
+                  }}
+                  disabled={buildingApk}
+                  className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-gradient-to-r from-[#22D3EE] to-[#0EA5E9] text-[#04101E] shadow-md shadow-cyan-500/20 hover:brightness-110 transition-all disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  {buildingApk ? 'Building…' : 'Build APK'}
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-700/80 bg-[#0F1623] text-cyan-300">
+                  <Lock className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{HOST_EMAIL}</span>
+                  <span className="sm:hidden">Owner Locked</span>
+                </div>
+                {firebaseUser && (
+                  <button
+                    type="button"
+                    onClick={() => void clearHostSession()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-600 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </header>
 
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-5 pb-24 lg:py-8">
+          {!authReady ? (
+            <div className="max-w-xl mx-auto mt-8 bg-[#0F1623] border border-slate-700/80 rounded-2xl p-10 text-center text-sm text-slate-300 shadow-xl">
+              Verifying exclusive Host Google authentication…
+            </div>
+          ) : !isHost ? (
+            <HostAuthGate
+              user={firebaseUser}
+              errorMsg={errorBanner}
+              isStandaloneMobile={isStandaloneMobile}
+              onSignIn={() => {
+                setErrorBanner(null);
+                void signInHostWithGoogleSmart().catch((err) =>
+                  setErrorBanner(
+                    err instanceof Error ? err.message : 'Google Sign-In cancelled or blocked.'
+                  )
+                );
+              }}
+              onSignOut={() => void clearHostSession()}
+              onOpenMobilePairing={() => {
+                setPairingModalError(null);
+                setShowHostAuthModal(true);
+              }}
+            />
+          ) : (
+            <>
           {pendingStudioOtaVersion && pendingStudioOtaInfo?.fixUpdateRequired ? (
-            <div className="mb-5 bg-[#111827] border border-amber-500/60 rounded-xl p-5 space-y-3">
+            <div className="mb-5 bg-[#0F1623] border border-amber-500/60 rounded-xl p-5 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1 min-w-0">
                   <div className="text-sm font-semibold text-amber-400">
@@ -1846,15 +1925,19 @@ export function App() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {pendingStudioOtaInfo.requiresApkReinstall && pendingStudioOtaInfo.studioApkUrl && (
-                    <a
-                      href={pendingStudioOtaInfo.studioApkUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-amber-400/60 text-amber-200 hover:bg-amber-500/10"
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleVerifiedApkTrigger(
+                          pendingStudioOtaInfo.studioApkUrl!,
+                          'Vexo.apk'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-amber-400/60 text-amber-200 hover:bg-amber-500/10 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Install New APK
-                    </a>
+                    </button>
                   )}
                   <button
                     type="button"
@@ -3371,6 +3454,8 @@ export function App() {
               </div>
             )}
           </Suspense>
+            </>
+          )}
 
           {showHostAuthModal && (
             <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -3555,41 +3640,43 @@ export function App() {
           )}
         </main>
 
-        {/* Thumb-Friendly Bottom Icon Navigation Bar (Mobile & Tablet) */}
-        <nav
-          aria-label="Primary Workspace Navigation"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0B111E] border-t border-slate-800"
-        >
-          <div className="grid grid-cols-5 h-[62px] max-w-xl mx-auto">
-            {(
-              [
-                ['builder', 'Builder', Hammer],
-                ['editor', 'Editor', Code2],
-                ['virtual', 'Preview', Smartphone],
-                ['console', 'Console', Server],
-                ['tools', 'Tools', LayoutGrid],
-              ] as const
-            ).map(([tabId, label, Icon]) => {
-              const active = activeTab === tabId;
-              return (
-                <button
-                  key={tabId}
-                  type="button"
-                  onClick={() => setActiveTab(tabId)}
-                  className={`relative min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                    active ? 'text-[#38BDF8]' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {active && (
-                    <span className="absolute top-0 w-8 h-0.5 rounded-full bg-[#0EA5E9]" />
-                  )}
-                  <Icon className="w-5 h-5" />
-                  <span className="tracking-tight leading-none">{label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </nav>
+        {/* Thumb-Friendly Bottom Icon Navigation Bar (Mobile & Tablet, Host-Locked) */}
+        {isHost && (
+          <nav
+            aria-label="Primary Workspace Navigation"
+            className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#070B12] border-t border-slate-800"
+          >
+            <div className="grid grid-cols-5 h-[62px] max-w-xl mx-auto">
+              {(
+                [
+                  ['builder', 'Builder', Hammer],
+                  ['editor', 'Editor', Code2],
+                  ['virtual', 'Preview', Smartphone],
+                  ['console', 'Console', Server],
+                  ['tools', 'Tools', LayoutGrid],
+                ] as const
+              ).map(([tabId, label, Icon]) => {
+                const active = activeTab === tabId;
+                return (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setActiveTab(tabId)}
+                    className={`relative min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      active ? 'text-[#22D3EE]' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {active && (
+                      <span className="absolute top-0 w-8 h-0.5 rounded-full bg-[#22D3EE]" />
+                    )}
+                    <Icon className="w-5 h-5" />
+                    <span className="tracking-tight leading-none">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        )}
       </div>
     </ErrorBoundary>
   );

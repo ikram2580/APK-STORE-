@@ -67,9 +67,18 @@ export function RecentBuildsPanel({
   const isHost = isHostAuthenticated(user);
 
   const loadBuilds = async () => {
+    if (!isHost) {
+      setBuilds([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      const resp = await fetch('/api/studio/builds', { credentials: 'include' });
+      const headers = await getHostAuthHeaders();
+      const resp = await fetch('/api/studio/builds', {
+        credentials: 'include',
+        headers,
+      });
       if (resp.ok) {
         const data = await resp.json();
         setBuilds(Array.isArray(data.builds) ? data.builds : []);
@@ -83,7 +92,8 @@ export function RecentBuildsPanel({
 
   useEffect(() => {
     void loadBuilds();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isHost]);
 
   const ensureHostSignedIn = async (): Promise<boolean> => {
     if (isHost) return true;
